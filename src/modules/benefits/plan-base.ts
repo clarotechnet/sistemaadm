@@ -1,4 +1,4 @@
-import type { ActivePayroll, ParsedWorkbook, ReferenceRecord } from "../../types";
+import type { ActivePayroll, Employee, ParsedWorkbook, ReferenceRecord } from "../../types";
 import { isValidCpf, normalizeCpf } from "../../utils/cpf";
 import { normalizeHeader } from "../../utils/text";
 import { comparePlan, type ComparisonKind } from "../comparisons/processor";
@@ -13,6 +13,16 @@ export type PlanBaseVersion = PlanBaseInput & {
   source: string; createdAt: string; createdByName: string;
 };
 export type PlanBaseImport = { records: PlanBaseInput[]; issues: string[]; sourceRows: number; valueColumn: string };
+
+function planCompanyGroup(company: string) {
+  return /^(VNA|DMV|RDT)(?: |$)/.exec(normalizeHeader(company))?.[1] ?? company.trim();
+}
+
+export function planBaseLocation(row: Pick<PlanBaseInput, "city" | "company">, employee?: Pick<Employee, "city" | "externalUnitName">) {
+  const company = row.company.trim() || planCompanyGroup(employee?.externalUnitName ?? "");
+  const city = row.city.trim() || employee?.city?.trim() || "";
+  return { company, city, companyGroup: planCompanyGroup(company) };
+}
 
 export function planBaseSnapshot(row: PlanBaseVersion): string {
   return JSON.stringify([row.kind,row.cpf,row.name.trim(),row.company,row.city,row.department,normalizePlanName(row.plan),row.value,row.status,row.notes.trim(),parsePlanInvoice(row.metadata.invoice),row.effectiveFrom.slice(0,7)]);

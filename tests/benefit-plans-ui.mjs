@@ -51,6 +51,7 @@ async function createFixture(viewport, hasPayroll = true, baseMode = "normal", o
     if (url.pathname === "/auth/v1/user") body = actor;
     else if (table === "profiles") body = actorProfile;
     else if (table === "system_settings") body = { mask_cpf: false, file_retention: "NONE", financial_tolerance: 0.01 };
+    else if (table === "employees") body = options.employees ?? [];
     else if (table === "benefit_plan_base_versions") {
       if(baseMode==="error"){await route.fulfill({status:403,contentType:"application/json",body:JSON.stringify({code:"42501",message:"Acesso à base negado"})});return;}
       body = baseMode==="empty"?[]:base.filter(row=>"eq."+row.kind===url.searchParams.get("kind"));
@@ -267,6 +268,48 @@ try {
   assert.match(await quarkNotice.textContent(),/15\/10\/2026/);
   assert.match(await quarkNotice.textContent(),/falhou/);
   await registry.context.close();
+
+  const healthLocations = [
+    { cpf:"52998224725", employee_name:"Pessoa de Natal", company:"VNA NAT", city:"", directoryCity:"Natal", unit:"VNA TELECOM LTDA - NATAL" },
+    { cpf:"11144477735", employee_name:"Pessoa de Mossoró", company:"VNA MOS", city:"", directoryCity:"Mossoró", unit:"VNA TELECOM LTDA - Mossoró" },
+    { cpf:"12345678909", employee_name:"Pessoa de Fortaleza", company:"", city:"", directoryCity:"Fortaleza", unit:"RDT TELECOM LTDA - FORTALEZA" },
+    { cpf:"39053344705", employee_name:"Pessoa de Recife", company:"DMV RECIFE", city:"Recife", directoryCity:"Recife", unit:"DMV DINIZ - RECIFE" },
+  ];
+  const healthBase = healthLocations.map(({cpf,employee_name,company,city},index)=>({
+    id:`health-location-${index}`,kind:"health",cpf,employee_name,company,city,department:"RH",plan_name:"Unimed",
+    discount_value:100,status:"ATIVO",notes:"",metadata:{},effective_from:"2026-09-01",revision:1,source:"Base teste",
+    created_at:"2026-09-01T12:00:00Z",created_by_name:profile.full_name,
+  }));
+  const locationFixture = await createFixture({width:1366,height:900},true,"normal",{
+    shared:{base:healthBase},
+    employees:healthLocations.map(item=>({cpf:item.cpf,mapped_city:item.directoryCity,external_unit_name:item.unit})),
+  });
+  const locationPage = locationFixture.page;
+  const savesBeforeLocationFilter = baseSaves.length;
+  await locationPage.locator(".benefit-module-tabs").getByRole("button",{name:/Plano de Saúde/}).click();
+  await locationPage.getByLabel("Vigência em exibição").fill("2026-11");
+  const locationRows = locationPage.locator(".plan-base-table tbody tr");
+  await locationRows.filter({hasText:"Pessoa de Fortaleza"}).getByText("Fortaleza",{exact:true}).waitFor();
+  assert.match(await locationRows.filter({hasText:"Pessoa de Fortaleza"}).locator('[data-label="Empresa / cidade"]').textContent(),/RDT\s*Fortaleza/);
+  await selectBaseFilter(locationPage,"Cidade",["Fortaleza","Mossoró","Natal","Recife"]);
+  assert.equal(await locationRows.count(),4);
+  await selectBaseFilter(locationPage,"Empresa",["VNA"]);
+  assert.equal(await locationRows.count(),2,"VNA branch names share one company filter");
+  await selectBaseFilter(locationPage,"Cidade",["Mossoró"]);
+  assert.equal(await locationRows.count(),1);
+  assert.match(await locationRows.textContent(),/Pessoa de Mossoró/);
+  const locationsDownloadPromise=locationPage.waitForEvent("download");
+  await locationPage.getByRole("button",{name:"Exportar base para fatura (.xlsx)",exact:true}).click();
+  const locationsDownload=await locationsDownloadPromise;
+  const locationsWorkbook=XLSX.read(await readFile(await locationsDownload.path()),{type:"buffer"});
+  const exportedLocations=XLSX.utils.sheet_to_json(locationsWorkbook.Sheets.Base,{defval:null});
+  assert.deepEqual(exportedLocations.map(row=>[row.EMPRESA,row.CIDADE]),[["VNA MOS","Mossoró"]]);
+  await locationPage.getByRole("button",{name:"Limpar filtros",exact:true}).click();
+  await selectBaseFilter(locationPage,"Empresa",["DMV","RDT"]);
+  assert.equal(await locationRows.count(),2);
+  assert.equal(baseSaves.length,savesBeforeLocationFilter);
+  assert.equal(healthBase[1].city,"");
+  await locationFixture.context.close();
 
   for(const kind of ["health","dental"]){
     const imported=await createFixture({width:1366,height:900}),p=imported.page;
