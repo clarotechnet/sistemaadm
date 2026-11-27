@@ -242,6 +242,44 @@ try {
     assert.equal((await sql`select count(*)::int as n from public.benefit_meal_workday_overrides`)[0].n,0);
     await sql.unsafe('reset role');
     passed.push('planned days capture the official count and manual precedence, preserve fixed bases and block payment on an open period');
+
+    await sql.unsafe(await readFile('supabase/migrations/20261127174100_benefit_meal_preserve_quark_details.sql', 'utf8'));
+    await sql.unsafe('set local role service_role');
+    const savedDetails = {
+      updated_at: '2026-11-27T09:00:00.000Z',
+      benefit: { options: ['VR 25'], checked_at: '2026-11-27T09:00:00.000Z' },
+      absences: { entries: [{ type: 'LICENÇA MATERNIDADE', start_date: '2026-10-01', end_date: '2026-10-30', excused: true }], checked_at: '2026-11-27T09:00:00.000Z' },
+    };
+    const checkedEmpty = { options: [], checked_at: '2026-11-27T10:00:00.000Z' };
+    const benefitOnly = { updated_at: checkedEmpty.checked_at, benefit: checkedEmpty, absences: null };
+    await sql`update public.benefit_meal_rows set quark_details=${sql.json(savedDetails)} where run_id=${scheduleRun}`;
+    await sql`update public.benefit_meal_rows set quark_details=${sql.json(benefitOnly)} where run_id=${manualRun}`;
+    const getQuarkDetails = async id => (await sql`select quark_details from public.benefit_meal_rows where run_id=${id}`)[0].quark_details;
+    const copiedRun = await createPlannedRun();
+    await completePlan(copiedRun);
+    const copied = await getQuarkDetails(copiedRun);
+    assert.deepEqual(copied.benefit, checkedEmpty);
+    assert.deepEqual(copied.absences, savedDetails.absences);
+    assert.ok(copied.updated_at);
+    assert.deepEqual(await getWorkdays(copiedRun), await getWorkdays(manualRun));
+    assert.deepEqual(await getQuarkDetails(scheduleRun), savedDetails);
+    assert.deepEqual(await getQuarkDetails(manualRun), benefitOnly);
+    assert.equal(await getQuarkDetails(fixedPlan), null);
+
+    const changedCutoff = await createPlannedRun('2026-11-20');
+    await completePlan(changedCutoff, { ...plannedBase, calculation_notes: [...plannedBase.calculation_notes, 'Período aberto'] });
+    assert.deepEqual((await getQuarkDetails(changedCutoff)).benefit, checkedEmpty);
+    assert.equal((await getQuarkDetails(changedCutoff)).absences, null);
+    const otherPeriod = await createPlannedRun();
+    await sql`update public.benefit_meal_runs set period_start='2026-10-27' where id=${otherPeriod}`;
+    await completePlan(otherPeriod);
+    assert.equal(await getQuarkDetails(otherPeriod), null);
+    const changedIdentity = await createPlannedRun();
+    await completePlan(changedIdentity, { ...plannedBase, cpf: '00000000002' });
+    assert.equal(await getQuarkDetails(changedIdentity), null);
+    await sql.unsafe('reset role');
+    passed.push('refresh carries the latest saved benefit and matching absences independently, including a checked empty result, with the original consultation dates');
+
     await sql`delete from public.employees where id=${employee}`;
     const [historical] = await sql`select employee_name,employee_id,snapshot_employee_id from public.benefit_meal_rows where run_id=${first}`;
     assert.equal(historical.employee_name, "Nome no snapshot"); assert.equal(historical.employee_id, null); assert.equal(historical.snapshot_employee_id, employee);
