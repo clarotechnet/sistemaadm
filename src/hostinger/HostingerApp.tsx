@@ -21,7 +21,7 @@ function routeFromLocation() {
   return url.pathname;
 }
 
-const appRoutes: AppRoute[] = ["dashboard", "payroll", "conferencia", "documents", "pdfs", "reports", "history", "users", "benefits", "settings"];
+const appRoutes: AppRoute[] = ["dashboard", "payroll", "conferencia", "documents", "pdfs", "reports", "history", "users", "benefits", "escalas", "settings"];
 function appRouteFromPath(path: string): AppRoute {
   const route = path.split("/").filter(Boolean)[0] as AppRoute;
   return appRoutes.includes(route) ? route : "dashboard";

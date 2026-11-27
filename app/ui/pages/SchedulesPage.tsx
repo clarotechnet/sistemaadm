@@ -1,0 +1,202 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { CalendarDays, Download, RefreshCw } from "lucide-react";
+import { isScheduleMonth, type RhScheduleSnapshot } from "../../../supabase/functions/_shared/rh-schedules";
+import { buildScheduleReport, scheduleMonthDates, scheduleScopeLabel, type ScheduleReportRow } from "../../../src/modules/schedules/report";
+import { downloadRhScheduleReport } from "../../../src/services/rh-schedule-export";
+import { loadRhScheduleSnapshot, syncRhSchedules } from "../../../src/services/rh-schedules";
+import { EmptyState } from "../components/Common";
+import { ScheduleCalendarDialog } from "./ScheduleCalendarDialog";
+import "./schedules.css";
+
+type LoadResult = { month: string; snapshot: RhScheduleSnapshot | null; error?: string };
+type Notice = { text: string; tone: "success" | "info" | "error" };
+
+const timeZone = "America/Sao_Paulo";
+const monthNow = () => new Intl.DateTimeFormat("sv-SE", { year: "numeric", month: "2-digit", timeZone }).format(new Date());
+const shortDate = (date: string) => date.slice(5).split("-").reverse().join("/");
+const searchText = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+const errorMessage = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
+const orderedOptions = (values: string[]) => [...new Set(values)]
+  .sort((a, b) => scheduleScopeLabel(a).localeCompare(scheduleScopeLabel(b), "pt-BR"));
+
+export function SchedulesPage() {
+  const [month, setMonth] = useState(monthNow);
+  const [loaded, setLoaded] = useState<LoadResult | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [city, setCity] = useState("");
+  const [sector, setSector] = useState("");
+  const [query, setQuery] = useState("");
+  const [day, setDay] = useState("");
+  const [calendar, setCalendar] = useState<{ rows: ScheduleReportRow[]; initialIndex: number; month: string } | null>(null);
+  const validMonth = isScheduleMonth(month);
+  const currentLoad = loaded?.month === month ? loaded : null;
+  const loading = validMonth && !currentLoad;
+  const snapshot = currentLoad?.snapshot ?? null;
+
+  useEffect(() => {
+    if (!isScheduleMonth(month)) return;
+    let active = true;
+    void loadRhScheduleSnapshot(month).then(result => {
+      if (active) setLoaded({ month, snapshot: result });
+    }).catch(error => {
+      if (active) setLoaded({ month, snapshot: null, error: errorMessage(error, "Não foi possível consultar o RH.") });
+    });
+    return () => { active = false; };
+  }, [month]);
+
+  const report = useMemo(() => snapshot ? buildScheduleReport(snapshot.schedules, month) : [], [snapshot, month]);
+  const cities = orderedOptions(snapshot?.schedules.map(schedule => schedule.city) ?? []);
+  const sectors = orderedOptions(snapshot?.schedules.filter(schedule => !city || schedule.city === city).map(schedule => schedule.sector) ?? []);
+  const search = searchText(query);
+  const visibleRows = report.filter(row => (!city || row.city === city) && (!sector || row.sector === sector)
+    && (!search || searchText(`${row.name} ${row.login}`).includes(search)));
+  const dayIndex = day ? Number(day.slice(-2)) - 1 : -1;
+
+  function changeMonth(value: string) {
+    if (value === month) return;
+    setMonth(value);
+    setLoaded(null);
+    setNotice(null);
+    setCity("");
+    setSector("");
+    setDay("");
+  }
+
+  async function updateSchedules() {
+    if (loading || syncing || !validMonth) return;
+    setSyncing(true);
+    setNotice(null);
+    try {
+      const status = await syncRhSchedules(month);
+      if (status === "missing") {
+        const competence = month.split("-").reverse().join("/");
+        setNotice({
+          text: snapshot
+            ? `Supervisores está sem escala oficial para ${competence}. A cópia salva no RH continua disponível.`
+            : `A escala de ${competence} ainda não foi cadastrada em Supervisores.`,
+          tone: "info",
+        });
+        return;
+      }
+      const result = await loadRhScheduleSnapshot(month);
+      setLoaded({ month, snapshot: result });
+      if (city && !result?.schedules.some(schedule => schedule.city === city)) setCity("");
+      if (sector && !result?.schedules.some(schedule => schedule.sector === sector && (!city || schedule.city === city))) setSector("");
+      setNotice(status === "updated"
+        ? { text: "Escala atualizada e salva no RH.", tone: "success" }
+        : { text: "A cópia do RH já está atualizada.", tone: "info" });
+    } catch (error) {
+      setNotice({ text: errorMessage(error, "Não foi possível atualizar a escala."), tone: "error" });
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function exportReport() {
+    if (!visibleRows.length || exporting) return;
+    setExporting(true);
+    try {
+      await downloadRhScheduleReport(visibleRows, month);
+    } catch (error) {
+      setNotice({ text: errorMessage(error, "Não foi possível gerar o relatório."), tone: "error" });
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  return <div className="rh-schedule-page">
+    <section className="surface rh-schedule-controls" aria-label="Competência da escala">
+      <div className="rh-schedule-toolbar">
+        <label className="field"><span>Competência</span>
+          <input type="month" value={month} disabled={syncing} onChange={event => changeMonth(event.target.value)} />
+        </label>
+        <div className="rh-schedule-actions">
+          <button type="button" className="button primary" disabled={!validMonth || loading || syncing} onClick={() => void updateSchedules()}>
+            <RefreshCw className={syncing ? "spin" : ""} /> {syncing ? "Atualizando…" : "Atualizar"}
+          </button>
+          <button type="button" className="button secondary" disabled={syncing || exporting || !visibleRows.length} onClick={() => void exportReport()}>
+            <Download /> {exporting ? "Gerando…" : "Gerar relatório Excel"}
+          </button>
+        </div>
+      </div>
+      {snapshot && <p className="rh-schedule-caption">
+        Cópia oficial de Supervisores · Salva em {new Date(snapshot.synced_at).toLocaleString("pt-BR", { timeZone })} · Versão {snapshot.revision}
+      </p>}
+      {!validMonth && <p className="rh-schedule-caption">Escolha uma competência para ver a escala.</p>}
+      {notice && <p className={`rh-schedule-notice ${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>{notice.text}</p>}
+      {currentLoad?.error && !notice && <p className="rh-schedule-notice error" role="alert">{currentLoad.error}</p>}
+    </section>
+
+    {loading && <p className="rh-schedule-caption" role="status">Carregando a escala salva no RH…</p>}
+    {!snapshot && currentLoad && !currentLoad.error && !notice && <section className="surface">
+      <EmptyState icon={<CalendarDays />} title="Nenhuma escala salva para esta competência" description="Clique em Atualizar para consultar a escala oficial em Supervisores." />
+    </section>}
+
+    {snapshot && <section className="surface rh-schedule-results" aria-label="Escala salva">
+      <div className="rh-schedule-filters">
+        <label className="field"><span>Colaborador</span>
+          <input type="search" placeholder="Nome ou login" value={query} onChange={event => setQuery(event.target.value)} />
+        </label>
+        <label className="field"><span>Cidade</span>
+          <select aria-label="Cidade" value={city} onChange={event => { setCity(event.target.value); setSector(""); }}>
+            <option value="">Todas as cidades</option>
+            {cities.map(value => <option key={value} value={value}>{scheduleScopeLabel(value)}</option>)}
+          </select>
+        </label>
+        <label className="field"><span>Frente</span>
+          <select aria-label="Frente" value={sector} onChange={event => setSector(event.target.value)}>
+            <option value="">Todas as frentes</option>
+            {sectors.map(value => <option key={value} value={value}>{scheduleScopeLabel(value)}</option>)}
+          </select>
+        </label>
+        <label className="field"><span>Data na escala</span>
+          <select aria-label="Data na escala" value={day} onChange={event => setDay(event.target.value)}>
+            <option value="">Resumo do mês</option>
+            {scheduleMonthDates(month).map(date => <option key={date} value={date}>{shortDate(date)}</option>)}
+          </select>
+        </label>
+      </div>
+      <p className="rh-schedule-summary">{visibleRows.length} registro(s) na escala. O Excel inclui o mês inteiro para os colaboradores dos filtros.</p>
+      {visibleRows.length ? <div className="table-scroll rh-schedule-scroll" role="region" aria-label="Registros de escala">
+        <table className="data-table rh-schedule-table">
+          <thead><tr>
+            <th scope="col">Colaborador</th><th scope="col">Cidade / Frente</th>
+            {dayIndex < 0 ? <>
+              <th scope="col">Dias trabalhados</th><th scope="col">Folgas</th><th scope="col">Plantões</th>
+              <th scope="col">Férias / Licença</th><th scope="col">Outras ocorrências</th>
+            </> : <>
+              <th scope="col">Código</th><th scope="col">Classificação</th><th scope="col">Dia trabalhado</th><th scope="col">Plantão</th>
+            </>}
+          </tr></thead>
+          <tbody>{visibleRows.map((row, index) => {
+            const date = row.days[dayIndex];
+            const personDetails = [row.jobTitle, row.login && `Login ${row.login}`].filter(Boolean).join(" · ");
+            return <tr key={`${row.city}/${row.sector}/${index}`}>
+              <td>
+                <button className="rh-schedule-person" type="button" aria-haspopup="dialog" onClick={() => setCalendar({ rows: visibleRows, initialIndex: index, month })}>
+                  <CalendarDays size={15} aria-hidden="true" /><strong>{row.name}</strong>
+                </button>
+                {personDetails && <small>{personDetails}</small>}
+              </td>
+              <td>{scheduleScopeLabel(row.city)}<small>{scheduleScopeLabel(row.sector)}</small></td>
+              {date ? <>
+                <td>{date.code || "—"}</td><td>{date.classification}{date.specialDate && <small>{date.specialDate}</small>}</td>
+                <td>{date.worked ? "Sim" : "Não"}{date.excludedM2 && <small>M.2</small>}</td>
+                <td>{date.onCall ? "Sim" : "Não"}</td>
+              </> : <>
+                <td>{row.workedDays}{row.m2Days > 0 && <small>{row.m2Days} dia(s) M.2 à parte</small>}</td>
+                <td>{row.daysOff}</td><td>{row.onCall}</td><td>{row.leaveDays}</td>
+                <td>{row.absences} falta(s) · {row.certificates} atestado(s)<small>{row.unassigned} dia(s) sem escala</small></td>
+              </>}
+            </tr>;
+          })}</tbody>
+        </table>
+      </div> : <EmptyState icon={<CalendarDays />} title="Nenhum colaborador nos filtros" description="Altere os filtros para ver outros registros da competência." />}
+    </section>}
+    {calendar && <ScheduleCalendarDialog {...calendar} onClose={() => setCalendar(null)} />}
+  </div>;
+}

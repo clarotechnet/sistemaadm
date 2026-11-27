@@ -1,0 +1,4 @@
+project_id = "supervisores-rh-export"
+
+[functions.read-rh-schedules]
+verify_jwt = false

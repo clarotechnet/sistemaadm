@@ -44,6 +44,7 @@
     ".wrangler",
     "examples/d1",
     "drizzle-d1-legacy",
-    "supabase/functions"
+    "supabase/functions",
+    "integrations/supervisores/supabase/functions"
   ]
 }

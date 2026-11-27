@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Bell, ChevronDown, ClipboardCheck, FileBarChart, FileStack, FolderLock, Gauge, Gift, History, Menu, Moon, PanelLeftClose, Settings, Sheet, ShieldCheck, Sun, Trash2, Users, X } from "lucide-react";
+import { Bell, CalendarDays, ChevronDown, ClipboardCheck, FileBarChart, FileStack, FolderLock, Gauge, Gift, History, Menu, Moon, PanelLeftClose, Settings, Sheet, ShieldCheck, Sun, Trash2, Users, X } from "lucide-react";
 import { useApp } from "../state/AppContext";
 import { createSupabaseBrowserClient } from "../../../src/lib/supabase/client";
 import { BrandLogo } from "./BrandLogo";
 
-export type AppRoute = "dashboard" | "payroll" | "conferencia" | "documents" | "pdfs" | "reports" | "history" | "users" | "benefits" | "settings";
+export type AppRoute = "dashboard" | "payroll" | "conferencia" | "documents" | "pdfs" | "reports" | "history" | "users" | "benefits" | "escalas" | "settings";
 const routes: { id: AppRoute; label: string; icon: typeof Gauge; roles?: string[] }[] = [
   { id: "dashboard", label: "Dashboard", icon: Gauge }, { id: "payroll", label: "Dados da Folha", icon: Sheet, roles: ["ADMINISTRADOR", "RH"] },
   { id: "conferencia", label: "Conferência", icon: ClipboardCheck, roles: ["ADMINISTRADOR", "RH"] },
@@ -14,6 +14,7 @@ const routes: { id: AppRoute; label: string; icon: typeof Gauge; roles?: string[
   { id: "pdfs", label: "PDFs", icon: FileStack, roles: ["ADMINISTRADOR", "RH"] }, { id: "reports", label: "Relatórios", icon: FileBarChart },
   { id: "history", label: "Histórico", icon: History }, { id: "users", label: "Usuários", icon: Users, roles: ["ADMINISTRADOR"] },
   { id: "benefits", label: "Benefícios", icon: Gift, roles: ["ADMINISTRADOR", "RH"] },
+  { id: "escalas", label: "Escalas", icon: CalendarDays, roles: ["ADMINISTRADOR", "RH"] },
   { id: "settings", label: "Configurações", icon: Settings, roles: ["ADMINISTRADOR"] },
 ];
 
