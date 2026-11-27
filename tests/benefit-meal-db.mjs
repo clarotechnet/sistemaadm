@@ -244,6 +244,11 @@ try {
     passed.push('planned days capture the official count and manual precedence, preserve fixed bases and block payment on an open period');
 
     await sql.unsafe(await readFile('supabase/migrations/20261127174100_benefit_meal_preserve_quark_details.sql', 'utf8'));
+    await sql.unsafe(await readFile('supabase/migrations/20261127181235_benefit_meal_optimize_quark_details.sql', 'utf8'));
+    const [completionRoutine] = await sql`select proconfig, has_function_privilege('authenticated', oid, 'EXECUTE') as browser_execute
+      from pg_proc where oid = 'public.complete_benefit_meal_planned_run(uuid,uuid,jsonb,jsonb,jsonb,jsonb,jsonb,integer)'::regprocedure`;
+    assert.ok(completionRoutine.proconfig.includes('statement_timeout=15s'));
+    assert.equal(completionRoutine.browser_execute, false);
     await sql.unsafe('set local role service_role');
     const savedDetails = {
       updated_at: '2026-11-27T09:00:00.000Z',
@@ -279,6 +284,40 @@ try {
     assert.equal(await getQuarkDetails(changedIdentity), null);
     await sql.unsafe('reset role');
     passed.push('refresh carries the latest saved benefit and matching absences independently, including a checked empty result, with the original consultation dates');
+
+    const bulkRows = Array.from({ length: 742 }, (_, index) => ({
+      ...plannedBase,
+      employee_id: `77777777-7777-4777-8777-${String(index + 1).padStart(12, '0')}`,
+      employee_name: `Funcionário teste ${index + 1}`,
+      cpf: String(index + 100).padStart(11, '0'),
+    }));
+    await sql`insert into public.employees (id, full_name)
+      select employee_id, employee_name from jsonb_to_recordset(${sql.json(bulkRows)}) as p(employee_id uuid, employee_name text)`;
+    await sql.unsafe('set local role service_role');
+    const priorBulkRuns = await sql`insert into public.benefit_meal_runs
+      (period_start, period_end, benefit_month, queried_through, status, triggered_by, triggered_by_name, started_at, completed_at, employee_count)
+      select '2026-10-26', '2026-11-25', '2026-12-01', '2026-11-25', 'SUCCESS', ${actor}, 'RH Teste',
+        timestamptz '2026-11-26T10:00Z' + n * interval '1 minute', timestamptz '2026-11-26T11:00Z', 742
+      from generate_series(1, 11) as history(n) returning id`;
+    const previousWithDetails = [priorBulkRuns[3].id, priorBulkRuns[9].id];
+    await sql`insert into public.benefit_meal_rows
+      (run_id, snapshot_employee_id, employee_id, employee_name, cpf, department, job_title, company, city, employment_status, rate_group, quark_details)
+      select history.id, (p.row->>'employee_id')::uuid, (p.row->>'employee_id')::uuid, p.row->>'employee_name', p.row->>'cpf',
+        'TECNICO', 'Técnico', 'Empresa teste', 'NATAL', 'ATIVO', 'TECNICO',
+        case when history.id = any(${previousWithDetails}::uuid[]) and p.position <= 532 then ${sql.json(savedDetails)} end
+      from unnest(${priorBulkRuns.map(run => run.id)}::uuid[]) as history(id)
+      cross join jsonb_array_elements(${sql.json(bulkRows)}) with ordinality as p(row, position)`;
+    const bulkRun = await createPlannedRun();
+    const bulkSchedule = bulkRows.slice(0, 294).map(item => ({ employee_id: item.employee_id, days: 19 }));
+    await sql.unsafe("set local statement_timeout = '8s'; set local plan_cache_mode = force_generic_plan");
+    const bulkStarted = performance.now();
+    await sql`select public.complete_benefit_meal_planned_run(${bulkRun},${actor},${sql.json(bulkRows)},'[]','[]','[]',${sql.json(bulkSchedule)},2)`;
+    const bulkElapsedMs = Math.round(performance.now() - bulkStarted);
+    const [bulkCounts] = await sql`select count(*)::int as employees, count(quark_details)::int as carried,
+      count(*) filter (where amount_due = 450)::int as paid from public.benefit_meal_rows where run_id=${bulkRun}`;
+    assert.deepEqual(bulkCounts, { employees: 742, carried: 532, paid: 294 });
+    await sql.unsafe('reset role; set local statement_timeout = 0; set local plan_cache_mode = auto');
+    passed.push(`742-employee refresh carries 532 saved details across 11 prior versions within the 8-second database limit (${bulkElapsedMs} ms)`);
 
     await sql`delete from public.employees where id=${employee}`;
     const [historical] = await sql`select employee_name,employee_id,snapshot_employee_id from public.benefit_meal_rows where run_id=${first}`;
