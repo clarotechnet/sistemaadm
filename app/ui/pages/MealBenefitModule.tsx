@@ -119,6 +119,7 @@ export function MealBenefitModule() {
     return () => { active = false; window.removeEventListener("keydown", close); };
   }, [detail, run]);
 
+  
   const companies = useMemo(() => [...new Set(rows.map(row => row.company))].sort(), [rows]);
   const cities = useMemo(() => [...new Set(rows.map(row => row.city))].sort(), [rows]);
   const roleOptions = useMemo(() => [...new Set([...rows.map(roleKey), ...roles])].map(value => ({ value, label: roleLabel(value) })).sort((a, b) => a.label.localeCompare(b.label, "pt-BR")), [rows, roles]);
