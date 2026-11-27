@@ -55,6 +55,31 @@ export async function currentMealEmployees(period: MealPeriod, rates?: MealRateV
   const employees = await listEmployees();
   return buildMealRows(employees.map(row => ({ id: row.id, full_name: row.name, cpf: row.cpf, department: row.department, job_title: row.jobTitle, status: row.status, external_id: row.externalId, external_unit_id: row.externalUnitId, external_unit_name: row.externalUnitName, mapped_city: row.city })), [], [], period, { rates, benefitMonth: period.benefitMonth });
 }
+export async function listMealWorkdayOverrides(month: string): Promise<Map<string, number> | null> {
+  const adjustments = new Map<string, number>();
+  const client = createSupabaseBrowserClient();
+  for (let offset = 0; offset < 50000; offset += 1000) {
+    const { data, error } = await client.from("benefit_meal_workday_overrides").select("employee_id,days")
+      .eq("benefit_month", month + "-01").order("employee_id").range(offset, offset + 999);
+    if (error?.code === "42P01" || error?.code === "PGRST205") return null;
+    if (error) throw readable(error);
+    for (const item of data ?? []) adjustments.set(item.employee_id, item.days);
+    if (!data || data.length < 1000) return adjustments;
+  }
+  throw new Error("A quantidade de ajustes excede o limite de consulta.");
+}
+
+export async function saveMealWorkdayOverride(month: string, employeeId: string, days: number | null) {
+  const { data, error } = await createSupabaseBrowserClient().functions.invoke("sync-benefit-meal", { body: { action: "save_workdays", month, employeeId, days } });
+  if (error) {
+    const context = (error as { context?: unknown }).context;
+    const payload = context instanceof Response ? await context.clone().json().catch(() => null) as { error?: string } | null : null;
+    if (payload?.error === "Ação inválida.") throw new Error("Atualize a função do Vale Alimentação para editar os dias previstos.");
+    throw new Error(payload?.error || "Não foi possível salvar os dias previstos.");
+  }
+  if (!data?.ok) throw new Error("O ajuste de dias previstos não foi confirmado.");
+}
+
 export async function syncMealPeriod(period: MealPeriod, progress?: (message: string) => void) {
   mealPeriod(period.start, period.end);
   const client = createSupabaseBrowserClient();

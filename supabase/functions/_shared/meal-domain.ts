@@ -1,5 +1,5 @@
 // Shared by the browser, the Edge Function and offline regression tests.
-import { normalizeMealText, resolveMealRateVersion, type MealRateVersion } from "./meal-policy.ts";
+import { isMealMonth, normalizeMealText, resolveMealRateVersion, type MealRateVersion } from "./meal-policy.ts";
 export { normalizeMealText } from "./meal-policy.ts";
 export type MealPeriod = { start: string; end: string; benefitMonth: string };
 export type MealEmployee = { id: string; full_name: string; cpf: string; department: string; job_title: string; status: string; external_id: string | null; external_unit_id: string | null; external_unit_name: string; mapped_city?: string | null };
@@ -18,6 +18,8 @@ export type MealRow = {
   company: string; city: string; employment_status: string; rate_group: string;
   absence_days: number | null; medical_days: number | null; overlap_days: number | null; deduction_days: number | null;
   planned_work_days: number | null; payable_days: number | null; daily_value: number | null; amount_due: number | null; issues: string[];
+  schedule_work_days?: number | null;
+  planned_days_source?: "ESCALA" | "MANUAL" | null;
   calculation_version?: number | null; calculation_status?: "READY" | "PENDING" | null; calculation_notes?: string[] | null;
   rate_version_id?: string | null;
   quark_details?: MealQuarkDetails | null;
@@ -68,12 +70,20 @@ export function mealPeriod(start: string, end: string): MealPeriod {
   if (days > 366) throw new Error("Selecione um período de até 366 dias por consulta.");
   return { start, end, benefitMonth: mealBenefitMonth(end) };
 }
+function mealCutoffPeriod(year: number, cutoffMonth: number): MealPeriod {
+  const start = new Date(Date.UTC(year, cutoffMonth - 1, 26)).toISOString().slice(0, 10);
+  const end = new Date(Date.UTC(year, cutoffMonth, 25)).toISOString().slice(0, 10);
+  return mealPeriod(start, end);
+}
+export function mealPeriodForBenefitMonth(month: string): MealPeriod {
+  if (!isMealMonth(month)) throw new Error("Selecione um mês válido para o benefício.");
+  const [year, monthNumber] = month.split("-").map(Number);
+  return mealCutoffPeriod(year, monthNumber - 2);
+}
 export function defaultMealPeriod(now = new Date()): MealPeriod {
   const today = mealToday(now), date = new Date(today + "T00:00:00Z");
   const cutoffMonth = date.getUTCMonth() + (date.getUTCDate() > 25 ? 1 : 0);
-  const end = new Date(Date.UTC(date.getUTCFullYear(), cutoffMonth, 25)).toISOString().slice(0, 10);
-  const start = new Date(Date.UTC(date.getUTCFullYear(), cutoffMonth - 1, 26)).toISOString().slice(0, 10);
-  return mealPeriod(start, end);
+  return mealCutoffPeriod(date.getUTCFullYear(), cutoffMonth);
 }
 export function mealCity(unit: string) {
   const value = normalizeMealText(unit);
@@ -85,6 +95,43 @@ export function mealCity(unit: string) {
   if (/\bJOAO PESSOA\b/.test(value)) return "JOÃO PESSOA";
   if (/\bMACEIO\b/.test(value)) return "MACEIÓ";
   return "NÃO IDENTIFICADA";
+}
+export function mealEmployeeCity(employee: Pick<MealEmployee, "mapped_city" | "external_unit_name">) {
+  return employee.mapped_city?.trim().toLocaleUpperCase("pt-BR") || mealCity(employee.external_unit_name);
+}
+
+const missingPlannedDays = "Dias previstos de trabalho no mês do benefício ainda não definidos.";
+export function canEditMealDays(row: Pick<MealRow, "rate_group">) {
+  return !["APRENDIZ", "RECIFE_ESTOQUE_RH"].includes(row.rate_group);
+}
+export function maxMealPlannedDays(month: string) {
+  if (!isMealMonth(month)) throw new Error("Mês do benefício inválido.");
+  const [year, monthNumber] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+}
+
+// Current apuração uses the monthly adjustment. The history keeps the saved calculation.
+export function applyMealManualDays(row: MealRow, manual: number | undefined): MealRow {
+  if (!canEditMealDays(row) || (manual === undefined && row.planned_days_source !== "MANUAL")) return row;
+  const planned = manual ?? row.schedule_work_days ?? null;
+  const source = manual !== undefined ? "MANUAL" : planned === null ? null : "ESCALA";
+  if (row.planned_work_days === planned && row.planned_days_source === source) return row;
+  const notes = (row.calculation_notes ?? []).filter(note => note !== missingPlannedDays);
+  if (planned === null) notes.push(missingPlannedDays);
+  const payable = row.calculation_version != null && row.employment_status === "ATIVO" && row.issues.length === 0 && !notes.length &&
+    planned !== null && row.deduction_days !== null && row.daily_value !== null ? Math.max(0, planned - row.deduction_days) : null;
+  return {
+    ...row, planned_work_days: planned, planned_days_source: source,
+    payable_days: payable, amount_due: payable !== null && row.daily_value !== null ? payable * Math.round(row.daily_value * 100) / 100 : null,
+    calculation_status: row.calculation_version == null ? row.calculation_status : payable === null ? "PENDING" : "READY", calculation_notes: notes,
+  };
+}
+
+export function mealPlannedDaysSourceLabel(row: MealRow) {
+  if (row.planned_days_source === "ESCALA") return "Escalas do RH";
+  if (row.planned_days_source === "MANUAL") return "Ajuste manual";
+  if (row.rate_group === "RECIFE_ESTOQUE_RH" && row.planned_work_days !== null) return "Base fixa";
+  return "";
 }
 export type MealRateRule = { group: string; dailyCents: number | null; fixedDays: number | null; versionId?: string | null };
 
@@ -137,6 +184,7 @@ export function applyMealApprenticeRule(row: MealRow, preview = false): MealRow 
     ...row,
     rate_group: "APRENDIZ",
     planned_work_days: null,
+    planned_days_source: null,
     payable_days: 0,
     daily_value: 0,
     amount_due: 0,
@@ -196,12 +244,12 @@ export function buildMealRows(employees: MealEmployee[], events: MealEvent[], co
     }
     const overlap = absenceOk && medicalOk ? [...absence].filter(day => medical.has(day)).length : null;
     if (overlap) issues.push(`${overlap} dia(s) com falta e atestado sobrepostos. Conferir antes de descontar.`);
-    const city = employee.mapped_city?.trim().toLocaleUpperCase("pt-BR") || mealCity(employee.external_unit_name);
+    const city = mealEmployeeCity(employee);
     const rate = configuredMealRateRule(city, employee.department || "", employee.job_title || "", options.rates, options.benefitMonth);
     const deduction = absenceOk && medicalOk && overlap === 0 ? absence.size + medical.size : null;
     const notes: string[] = [];
     if (rate.dailyCents === null) notes.push("Valor deste grupo ainda não definido pelo RH.");
-    if (rate.fixedDays === null) notes.push("Dias previstos de trabalho no mês do benefício ainda não definidos.");
+    if (rate.fixedDays === null) notes.push(missingPlannedDays);
     if (employee.status !== "ATIVO") notes.push("Funcionário desligado: elegibilidade do benefício a confirmar pelo RH.");
     if (bounds.end < (options.periodEnd ?? bounds.end)) notes.push("Período de ocorrências ainda aberto. O valor final aguarda o fechamento.");
     if (deduction === null) notes.push(overlap ? "Conferir sobreposição de falta e atestado antes de calcular." : "Cálculo aguarda a consulta completa de faltas e atestados.");

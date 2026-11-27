@@ -4,7 +4,7 @@ Benefícios → Vale Alimentação substitui o antigo módulo reservado de Vale 
 
 ## Período, valores e dias previstos
 
-O operador escolhe início e fim das ocorrências. Por exemplo, 26/10/2026 a 25/11/2026 corresponde ao benefício de dezembro/2026. O período inicial sugerido vai do dia 26 anterior ao dia 25 de fechamento; ambos os campos são editáveis. O limite técnico por consulta é de 366 dias.
+O operador escolhe o mês do benefício. A tela sugere o intervalo de ocorrências do dia 26 ao dia 25. Por exemplo, dezembro/2026 usa 26/10/2026 a 25/11/2026. As datas podem ser ajustadas e o limite por consulta é de 366 dias.
 
 Os valores iniciais informados pelo RH em 10/11/2026 são reconhecidos pela cidade operacional, setor e cargo, ignorando diferenças de acento e caixa. A instalação já preenche esses valores; não é necessário digitá-los novamente:
 
@@ -21,7 +21,7 @@ Por orientação do RH, **Recife segue temporariamente o desconto normal de falt
 
 ## Editar valores e vigências
 
-**Diárias por cidade → Editar valores** permite que RH/Administrador ativo selecione uma cidade, o mês inicial de vigência e as diárias dos grupos já definidos. Estoque/RH de Recife permite também alterar sua base fixa, entre 1 e 31 dias. Dias dos demais grupos continuam para uma etapa posterior. A observação/referência é opcional. Valores com mais de duas casas decimais, negativos ou inválidos não são salvos.
+**Diárias por cidade → Editar valores** permite que RH/Administrador ativo selecione uma cidade, o mês inicial de vigência e as diárias dos grupos já definidos. Estoque/RH de Recife permite também alterar sua base fixa, entre 1 e 31 dias. A observação/referência é opcional. Valores com mais de duas casas decimais, negativos ou inválidos não são salvos.
 
 Cada alteração cria novas versões no banco, sem substituir o histórico. Um reajuste de Natal para janeiro não modifica dezembro, Mossoró ou Fortaleza. No mesmo mês, a revisão mais recente daquele grupo prevalece para novas consultas. A lista mostra quem alterou, quando, a vigência e a observação. Se outro responsável salvar durante a edição, o formulário solicita recarregar em vez de sobrescrever silenciosamente.
 
@@ -29,7 +29,9 @@ A configuração inicial tem vigência desde **11/2026**, mês em que os valores
 
 Reajustes são informados pelo RH; não há atualização automática por legislação ou convenção. Salvar valores não consulta o QuarkRH. Para aplicar uma nova tabela aos dados de uma apuração, faça uma nova consulta explícita. Consultas já salvas mantêm seus valores e as versões exatas das regras que utilizaram.
 
-**Os dias dos demais grupos ficaram expressamente para depois.** O sistema salva a diária, mas mantém `planned_work_days`, `payable_days` e `amount_due` nulos nesses grupos. Não usa automaticamente dias úteis, calendário, escala ou um padrão de 22 dias. Outros grupos de João Pessoa, Maceió e Recife permanecem com valor a definir. `SUPORTE TECNICO` sozinho não é tratado como setor técnico; o cargo técnico, auxiliar de instalação ou supervisor técnico pode enquadrar o funcionário nessa faixa.
+Ao clicar em **Atualizar pelo QuarkRH**, a apuração usa a cópia de **Escalas** salva no RH para o mês do benefício. O vínculo exige nome completo e correspondência única. A cidade ajuda a distinguir homônimos. O total usa a mesma contagem de **Dias trabalhados** da escala, incluindo a regra aplicável ao M.2.
+
+**Editar dias** permite definir ou corrigir a quantidade de dias por funcionário e competência. O ajuste manual prevalece na apuração e nas próximas consultas. Para retomar a escala capturada, use **Remover ajuste**. Versões abertas no Histórico usam os valores registrados na consulta. Estoque/RH de Recife segue a base fixa da tabela de diárias, e os cargos de aprendiz seguem a regra de valor zerado.
 
 Estoque/RH de Recife só recebe total final com funcionário ativo, período encerrado e ambas as fontes consultadas, sem sobreposição. Falha na API, período aberto ou desligamento mantém o cálculo pendente, sem transformar desconhecido em zero. Férias, admissões e demais regras de elegibilidade não recebem descontos presumidos. Na tela, a tabela **Valores informados pelo RH** mostra as faixas; a lista e os relatórios exibem dias, diária, valor a receber e motivo da pendência. O total considera somente cálculos concluídos e identifica quantos funcionários permanecem pendentes.
 
@@ -91,6 +93,8 @@ Depois publique a interface pelo fluxo normal do projeto. Recarregue a tela e fa
 A migration das regras editáveis é `supabase/migrations/20261110143715_benefit_meal_editable_rates.sql`. `install-meal-policy.mjs` aplica somente essa atualização, verifica RLS/grants e compara os dados existentes antes/depois; sem `--apply`, apenas verifica o estado. Nenhuma folha ou funcionário é modificado pela instalação.
 
 A migração `supabase/migrations/20261119110433_benefit_meal_apprentices.sql` salva a regra dos aprendizes nas próximas apurações. Ela atualiza a rotina do banco chamada pela versão já publicada de `sync-benefit-meal`. A interface precisa ser publicada para exibir a identificação de aprendiz e os valores zerados na apuração atual.
+
+A migração `supabase/migrations/20261127151433_benefit_meal_planned_work_days.sql` instala os ajustes mensais e a gravação dos dias previstos. Aplique-a no projeto RH e publique `sync-benefit-meal` e o frontend. As próximas apurações usam as escalas da competência selecionada que estiverem salvas no RH.
 
 ## Verificação
 

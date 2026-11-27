@@ -3,7 +3,9 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import * as XLSX from "xlsx";
 import JSZip from "jszip";
-import { buildMealRows, defaultMealPeriod, mealBenefitMonth, mealCalculationNote, mealCity, mealDailyRate, mealDays, mealPeriod, mealRateGroup, mealRateRule, mealToday, type MealCoverage, type MealEmployee, type MealEvent } from "../supabase/functions/_shared/meal-domain.ts";
+import { applyMealManualDays, buildMealRows, defaultMealPeriod, mealBenefitMonth, mealCalculationNote, mealCity, mealDailyRate, mealDays, mealPeriod, mealPeriodForBenefitMonth, mealRateGroup, mealRateRule, mealToday, type MealCoverage, type MealEmployee, type MealEvent } from "../supabase/functions/_shared/meal-domain.ts";
+import { mealDaysFromSchedules } from "../supabase/functions/_shared/meal-schedule-days.ts";
+import { scheduleMonthDates } from "../supabase/functions/_shared/schedule-calendar.ts";
 import { createMealRequester, extractMealAbsences, extractMealMedical, fetchMealUnit, mealDuration } from "../supabase/functions/sync-benefit-meal/quark.ts";
 import { buildMealReportXlsx } from "../src/services/benefit-meal-export";
 import type { MealRun } from "../src/services/benefit-meal";
@@ -13,8 +15,42 @@ const employee: MealEmployee = { id: "11111111-1111-4111-8111-111111111111", ful
 const coverage: MealCoverage = { unit_id: "u1", absence_ok: true, medical_ok: true, issues: [], employee_issues: {} };
 const event = (kind: "FALTA" | "ATESTADO", start: string, end = start, source = start): MealEvent => ({ employee_id: employee.id, event_type: kind, source_id: source, start_date: start, end_date: end, hours: null });
 
+test("planned days use the full benefit month and the same M.2 rule as Escalas", () => {
+  const month = "2026-12", dates = scheduleMonthDates(month);
+  const assignments = Object.fromEntries(dates.map((day, i) => [day, i < 19 ? "M. 1" : i < 22 ? "M. 2" : "Folga"]));
+  const scheduledPerson = { name: "ÁNA  TESTE", login: "01", jobTitle: "", fixedRest: "", assignments: { ...assignments, "2026-11-30": "M. 1" } };
+  const schedule = { city: "natal", sector: "desconexao", dates, people: [scheduledPerson] };
+  const alternate = { ...employee, id: "recife", mapped_city: "Recife" };
+  assert.deepEqual(mealDaysFromSchedules([employee, alternate], [schedule], month), [{ employee_id: employee.id, days: 19 }]);
+  assert.deepEqual(mealDaysFromSchedules([employee, { ...employee, id: "homonym" }], [schedule], month), []);
+  assert.deepEqual(mealDaysFromSchedules([employee], [schedule, { ...schedule, sector: "instalacao" }], month), []);
+  assert.deepEqual(mealDaysFromSchedules([employee], [{ ...schedule, people: [{ ...scheduledPerson, assignments: { ...assignments, [dates[0]]: "" } }] }], month), []);
+  assert.deepEqual(mealDaysFromSchedules([employee], [{ ...schedule, people: [{ ...scheduledPerson, assignments: Object.fromEntries(dates.map(day => [day, "FÉRIAS"])) }] }], month), [{ employee_id: employee.id, days: 0 }]);
+});
+
+test("monthly adjustments update the current amounts and restore the saved plan when removed", () => {
+  const [row] = buildMealRows([employee], [event("FALTA", "2026-11-01")], [coverage], bounds);
+  const adjusted = applyMealManualDays({ ...row, schedule_work_days: 19 }, 20);
+  assert.equal(adjusted.planned_days_source, "MANUAL");
+  assert.equal(adjusted.payable_days, 19);
+  assert.equal(adjusted.amount_due, 475);
+  const restored = applyMealManualDays(adjusted, undefined);
+  assert.equal(restored.planned_days_source, "ESCALA");
+  assert.equal(restored.planned_work_days, 19);
+  assert.equal(restored.amount_due, 450);
+  assert.equal(applyMealManualDays(row, 0).amount_due, 0);
+  const [open] = buildMealRows([employee], [], [coverage], { ...bounds, end: "2026-11-15" }, { periodEnd: bounds.end });
+  assert.equal(applyMealManualDays(open, 20).amount_due, null);
+  const fixed = { ...row, rate_group: "RECIFE_ESTOQUE_RH", planned_work_days: 22 };
+  assert.equal(applyMealManualDays(fixed, 5), fixed);
+});
+
 test("26 October to 25 November funds December, not November or a 30-day month", () => {
   assert.deepEqual(mealPeriod(bounds.start, bounds.end), { ...bounds, benefitMonth: "2026-12" });
+  assert.deepEqual(mealPeriodForBenefitMonth("2026-12"), { ...bounds, benefitMonth: "2026-12" });
+  assert.deepEqual(mealPeriodForBenefitMonth("2027-01"), { start: "2026-11-26", end: "2026-12-25", benefitMonth: "2027-01" });
+  assert.deepEqual(mealPeriodForBenefitMonth("2028-03"), { start: "2028-01-26", end: "2028-02-25", benefitMonth: "2028-03" });
+  assert.throws(() => mealPeriodForBenefitMonth("2026-13"), /mês válido/);
   assert.deepEqual(defaultMealPeriod(new Date("2026-11-09T12:00:00Z")), { ...bounds, benefitMonth: "2026-12" });
   assert.equal(defaultMealPeriod(new Date("2026-11-25T12:00:00Z")).end, "2026-11-25");
   assert.equal(defaultMealPeriod(new Date("2026-11-26T12:00:00Z")).end, "2026-12-25");

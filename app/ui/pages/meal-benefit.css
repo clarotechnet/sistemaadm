@@ -1,12 +1,19 @@
 .meal-period-panel{padding:20px}
 .meal-period-panel h3{margin:0 0 6px;font-size:16px}
 .meal-period-panel p,.meal-help{font-size:12px;line-height:1.65;color:var(--muted)}
-.meal-period-fields{display:flex;align-items:end;gap:16px;flex-wrap:wrap;margin:18px 0 12px}
-.meal-period-fields .field{margin:0;min-width:170px}
-.meal-period-fields input{min-height:42px}
-.meal-benefit-month{display:flex;align-items:center;gap:9px;min-height:42px;padding:8px 14px;background:var(--bg);border:1px solid var(--border);border-radius:8px}
-.meal-benefit-month span{display:grid;gap:4px;font-size:11px}
-.meal-benefit-month strong{font-size:15px;color:var(--primary)}
+.meal-period-fields{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin:18px 0 12px}
+.meal-period-fields .field{flex:0 1 170px;margin:0;min-width:0}
+.meal-period-fields input{width:100%;min-width:0;min-height:42px}
+.meal-period-fields .meal-benefit-month{flex-basis:288px}
+.meal-benefit-month>label{color:var(--muted);font-size:11px;font-weight:700}
+.meal-month-control{display:grid;grid-template-columns:38px minmax(0,1fr) 38px;min-height:42px;border:1px solid var(--border);border-radius:8px;background:var(--bg);overflow:hidden}
+.meal-month-control button,.meal-month-control select{min-width:0;min-height:40px;border:0;border-radius:0;background:var(--bg);color:var(--text)}
+.meal-month-control button{display:grid;place-items:center;cursor:pointer}
+.meal-month-control select{border-inline:1px solid var(--border);padding:0 8px;font-size:13px;font-weight:650}
+.meal-month-control select option{background:var(--bg);color:var(--text)}
+.meal-month-control button:hover:not(:disabled){background:color-mix(in srgb,var(--bg) 92%,var(--text))}
+.meal-month-control :is(button,select):focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.meal-month-control :disabled{opacity:.5;cursor:default}
 .meal-pending{display:flex;align-items:flex-start;gap:12px;padding:16px;border:1px solid #d69b3d70;background:#b87b0810;border-radius:10px}
 .meal-pending>svg{flex-shrink:0;color:#c58a24}
 .meal-pending strong{font-size:13px}
@@ -102,6 +109,14 @@
 .meal-row-facts>div{display:flex;justify-content:space-between;align-items:baseline;gap:5px;flex-wrap:wrap}
 .meal-row-facts dt{color:var(--muted);font-size:10px}
 .meal-row-facts dd{margin:0;font-variant-numeric:tabular-nums;font-weight:650}
+.meal-table .meal-edit-days.button{width:100%;min-height:29px;margin-top:6px;padding:4px 6px;font-size:10px;white-space:normal}
+.meal-workdays-dialog{width:min(460px,calc(100% - 32px));margin:auto;padding:20px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text);box-shadow:0 16px 52px #0005}
+.meal-workdays-dialog::backdrop{background:#090c12a8}
+.meal-workdays-dialog h3{margin:0 0 6px;font-size:16px}
+.meal-workdays-dialog p{margin:7px 0;color:var(--muted);font-size:12px;line-height:1.55}
+.meal-workdays-dialog form{margin-top:14px}
+.meal-workdays-dialog input{width:100%}
+.meal-workdays-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:16px}
 .meal-money,.meal-calculated-value{font-variant-numeric:tabular-nums}
 .meal-row-actions .button{width:100%;min-height:32px;padding:6px;margin-top:10px;font-size:10px;white-space:normal}
 .meal-rate-reference{padding:16px;font-size:12px;line-height:1.65;border-left:3px solid var(--primary)}
@@ -126,7 +141,7 @@
 .meal-detail-facts dd{margin:0;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .meal-benefit [role=tab]{display:inline-flex;align-items:center;gap:7px}
 @media(max-width:760px){.meal-period-fields{align-items:stretch}
-.meal-period-fields .field,.meal-period-fields>.button,.meal-benefit-month{flex:1 1 100%;width:100%}
+.meal-period-fields .field,.meal-period-fields>.button{flex:1 1 100%;width:100%}
 .meal-benefit .metrics-grid{grid-template-columns:1fr 1fr}
 .meal-pending{padding:14px}
 .meal-detail-facts{grid-template-columns:1fr}

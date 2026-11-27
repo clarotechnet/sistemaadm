@@ -1,4 +1,4 @@
-import { mealCalculationNote, mealDailyRate, mealGroupLabels, mealPlannedDaysLabel, mealQuarkLabels, type MealRow } from "../../supabase/functions/_shared/meal-domain";
+import { mealCalculationNote, mealDailyRate, mealGroupLabels, mealPlannedDaysLabel, mealPlannedDaysSourceLabel, mealQuarkLabels, type MealRow } from "../../supabase/functions/_shared/meal-domain";
 import type { MealRun } from "./benefit-meal";
 import type { MealRateVersion } from "../../supabase/functions/_shared/meal-policy";
 import { formatCpf } from "../utils/cpf";
@@ -9,7 +9,10 @@ const monthLabel = (value: string) => value.slice(0, 7).split("-").reverse().joi
 const timeLabel = (value: string | null) => value ? new Date(value).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }) : "Não concluída";
 const money = (value: number) => value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const rateReference = "Diária de referência pela regra atual; não registrada nesta consulta e sem recalcular dias ou totais salvos.";
-const rowNotes = (row: MealRow, currentRates?: boolean, rates?: MealRateVersion[], month?: string) => [mealDailyRate(row, currentRates, rates, month).preview ? rateReference : "", mealCalculationNote(row), ...row.issues].filter(Boolean).join(" ");
+const rowNotes = (row: MealRow, currentRates?: boolean, rates?: MealRateVersion[], month?: string) => {
+  const source = mealPlannedDaysSourceLabel(row);
+  return [mealDailyRate(row, currentRates, rates, month).preview ? rateReference : "", source ? `Dias previstos · ${source}.` : "", mealCalculationNote(row), ...row.issues].filter(Boolean).join(" ");
+};
 function financialSummary(rows: MealRow[]) {
   const ready = rows.filter(row => row.calculation_status === "READY" && row.amount_due !== null);
   const total = ready.reduce((sum, row) => sum + Math.round(row.amount_due! * 100), 0) / 100;

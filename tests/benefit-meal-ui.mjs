@@ -4,7 +4,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import * as XLSX from "xlsx";
 import { PDFDocument } from "pdf-lib";
-import { buildMealRows } from "../supabase/functions/_shared/meal-domain.ts";
+import { applyMealManualDays, buildMealRows } from "../supabase/functions/_shared/meal-domain.ts";
 import { mealRateDefinitions, selectMealRateVersions } from "../supabase/functions/_shared/meal-policy.ts";
 const { chromium } = process.env.PLAYWRIGHT_PATH ? await import(pathToFileURL(process.env.PLAYWRIGHT_PATH).href) : await import("playwright");
 const origin = process.env.MEAL_TEST_URL ?? "http://127.0.0.1:5176", host = "meal-preview.supabase.co";
@@ -20,6 +20,7 @@ Object.assign(employees[2], { department: "TECNICA AFASTADO" });
 Object.assign(employees[3], { job_title: "SUPERVISOR DE VENDAS AFASTADO" });
 const apprentice = Object.assign(employees[5], { department: "RH/DP", job_title: "APRENDIZ AUX ADM" });
 const runs = [], stored = new Map(), storedEvents = new Map(), errors = [], unexpected = [], calls = [], passed = [];
+const workdayOverrides = new Map();
 let version = 0, missingSchema = false, syncFailure = false, legacyFunction = false, missingRateSchema = false, conflictRates = false;
 let rateRevision=mealRateDefinitions.length;
 const rateVersions=mealRateDefinitions.map((item,index)=>({id:`55555555-5555-4555-8555-${String(index+1).padStart(12,'0')}`,revision:index+1,city:item.city,rate_group:item.group,effective_month:'2026-11-01',daily_value:item.initialCents/100,fixed_days:item.fixedDays,created_at:'2026-11-10T15:00:00Z',created_by_name:'Valores iniciais do RH',note:'Configuração inicial'}));
@@ -51,12 +52,21 @@ await context.route("**/*", async route => {
     body = slice(["period_start", "period_end", "benefit_month"].reduce((data, key) => filtered(data, key), [...runs].reverse()));
   } else if (table === "benefit_meal_rows") {
     const id = url.searchParams.get("run_id")?.replace("eq.", ""); body = slice(stored.get(id) ?? []);
+  } else if (table === "benefit_meal_workday_overrides") {
+    body = slice(filtered([...workdayOverrides.values()], "benefit_month"));
   } else if (table === "benefit_meal_events") {
     const id = url.searchParams.get("run_id")?.replace("eq.", ""); body = filtered(storedEvents.get(id) ?? [], "snapshot_employee_id");
   } else if (table === "sync-quark-employees") { calls.push(table); body = { runId: "employee-run", units: 2, received: 61, created: 0, updated: 61, linked: 0, skipped: 0 }; }
   else if (table === "sync-benefit-meal") {
     if (req.method() === "GET") return legacyFunction ? reply({ error: "Método não permitido" }, 405) : reply({ ok: true, calculationVersion: 2,rateRulesVersion:1 });
     const configuration=req.postDataJSON();
+    if (configuration.action === "save_workdays") {
+      const { month, employeeId, days } = configuration;
+      const key = `${month}/${employeeId}`;
+      if (days === null) workdayOverrides.delete(key);
+      else workdayOverrides.set(key, { benefit_month: `${month}-01`, employee_id: employeeId, days });
+      return reply({ ok: true });
+    }
     if(configuration.action==="quark_details") {
       assert.ok(configuration.employeeIds.length <= 4);
       const snapshot=stored.get(configuration.runId);
@@ -90,7 +100,11 @@ await context.route("**/*", async route => {
     const coverage = [{ unit_id: "u1", absence_ok: true, medical_ok: true, issues: [], employee_issues: {} }];
     runs.push({ id, period_start: input.start, period_end: input.end, benefit_month: "2026-12-01", queried_through: input.end, status: "SUCCESS", triggered_by_name: "RH Teste", started_at: `2026-11-25T1${version}:00:00Z`, completed_at: `2026-11-25T1${version}:01:00Z`, employee_count: employees.length, coverage, warnings: [], error_message: null });
     const snapshot = buildMealRows(employees, events, coverage, period,{rates:selectMealRateVersions(rateVersions,'2026-12'),benefitMonth:'2026-12'})
-      .map(row => ({ ...row, run_id: id, snapshot_employee_id: row.employee_id }));
+      .map(row => {
+        const base = row.employee_id === employees[0].id ? { ...row, schedule_work_days: 19, planned_days_source: "MANUAL" } : row;
+        const adjustment = workdayOverrides.get(`2026-12/${row.employee_id}`)?.days;
+        return { ...applyMealManualDays(base, adjustment), run_id: id, snapshot_employee_id: row.employee_id };
+      });
     if (version === 1) Object.assign(snapshot.find(row => row.employee_id === apprentice.id), {
       rate_group: "GERAL", daily_value: 20, payable_days: null, amount_due: null, calculation_status: "PENDING",
     });
@@ -131,7 +145,20 @@ async function sync() {
 try {
   await mkdir("tmp/meal-qa", { recursive: true });
   await open();
-  assert.match(await panel().locator(".meal-benefit-month").innerText(), /12\/2026/);
+  const monthField = panel().getByLabel("Mês do benefício", { exact: true });
+  const startField = panel().getByLabel("Início das ocorrências", { exact: true });
+  const endField = panel().getByLabel("Fim das ocorrências", { exact: true });
+  const selectedPeriod = () => Promise.all([monthField.inputValue(), startField.inputValue(), endField.inputValue()]);
+  assert.deepEqual(await selectedPeriod(), ["2026-12", period.start, period.end]);
+  await filterButton("Próximo mês do benefício").click();
+  assert.deepEqual(await selectedPeriod(), ["2027-01", "2026-11-26", "2026-12-25"]);
+  await filterButton("Mês anterior do benefício").click();
+  assert.deepEqual(await selectedPeriod(), ["2026-12", period.start, period.end]);
+  await endField.fill("2026-12-09");
+  assert.deepEqual(await selectedPeriod(), ["2027-01", period.start, "2026-12-09"]);
+  await monthField.selectOption({ label: "dezembro de 2026" });
+  assert.deepEqual(await selectedPeriod(), ["2026-12", period.start, period.end]);
+  await table().locator("tbody tr").first().waitFor();
   assert.equal(await table().locator("tbody tr").count(), 50);
   assert.match(await table().locator("tbody tr").first().innerText(), /Não consultado/);
   assert.equal(await panel().getByRole("button", { name: "Exportar PDF" }).isDisabled(), true);
@@ -141,6 +168,28 @@ try {
   assert.equal(stored.get(runs[0].id).length, 61);
   assert.equal(await table().locator("tbody tr").first().locator('[data-metric="absence"]').innerText(), "1");
   assert.match(await table().locator("tbody tr").first().innerText(), /A definir|Pendente/);
+  const officialDays = table().locator("tbody tr").filter({ hasText: "ANA TESTE" });
+  assert.equal(await officialDays.locator('[data-metric="planned"]').innerText(), "19");
+  assert.equal(await officialDays.getByText("Escalas do RH", { exact: true }).count(), 1);
+  const manualWorker = employees[6];
+  const manualRow = table().locator("tbody tr").filter({ hasText: manualWorker.full_name });
+  const workdayEditor = page.getByRole("dialog", { name: "Editar dias previstos" });
+  await manualRow.getByRole("button", { name: `Editar dias de ${manualWorker.full_name}` }).click();
+  await workdayEditor.getByLabel("Dias previstos", { exact: true }).fill("18");
+  await workdayEditor.getByRole("button", { name: "Salvar dias" }).click();
+  await workdayEditor.waitFor({ state: "hidden" });
+  assert.equal(await manualRow.locator('[data-metric="planned"]').innerText(), "18");
+  assert.match(await manualRow.locator('[data-field="amount"]').innerText(), /450,00/);
+  await panel().getByRole("button", { name: "Recarregar versão mais recente" }).click();
+  await manualRow.getByText("Ajuste manual", { exact: true }).waitFor();
+  assert.equal(workdayOverrides.get(`2026-12/${manualWorker.id}`).days, 18);
+  assert.equal(stored.get(runs[0].id).find(row => row.employee_id === manualWorker.id).planned_work_days, null);
+  await manualRow.getByRole("button", { name: `Editar dias de ${manualWorker.full_name}` }).click();
+  await workdayEditor.getByRole("button", { name: "Remover ajuste" }).click();
+  await workdayEditor.waitFor({ state: "hidden" });
+  assert.equal(await manualRow.locator('[data-metric="planned"]').innerText(), "A definir");
+  assert.deepEqual(calls, ["sync-benefit-meal"]);
+  passed.push("official schedule days appear after refresh, manual days persist by month and update the current total without changing the saved history");
   const rhRow = table().locator("tbody tr").filter({ hasText: "FUNCIONARIO TESTE 004" });
   assert.equal(await rhRow.locator('[data-metric="planned"]').innerText(), "22");
   assert.equal(await rhRow.locator('[data-metric="payable"]').innerText(), "19");
@@ -160,7 +209,7 @@ try {
   assert.match(await panel().locator(".meal-rate-rules").innerText(), /28,58/);
   assert.match(await panel().locator(".meal-table-note").innerText(), /61 funcionário/);
   await page.screenshot({ path: "tmp/meal-qa/desktop.png", fullPage: true });
-  passed.push("meal replaces transport, loads every employee, derives December, preserves unknown inputs and syncs only on click");
+  passed.push("the benefit month selector and arrows restore the correct occurrence dates across years, including after manual edits, and sync only on click");
 
   async function checkLayout(label) {
     const sizes = await panel().evaluate(node => ({ page: document.documentElement.scrollWidth, viewport: innerWidth, areas: [...node.querySelectorAll('.meal-filter-grid,.meal-list-scroll,.meal-rate-rules .table-scroll')].map(area => ({ width: area.clientWidth, scroll: area.scrollWidth })) }));

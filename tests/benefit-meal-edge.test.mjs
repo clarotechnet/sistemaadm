@@ -10,6 +10,7 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
   let source = await readFile(path, "utf8");
   source = source.replace('import "jsr:@supabase/functions-js/edge-runtime.d.ts";', "").replace("npm:@supabase/supabase-js@2.114.0", import.meta.resolve("@supabase/supabase-js")).replace("../_shared/meal-domain.ts", new URL("../supabase/functions/_shared/meal-domain.ts", import.meta.url).href).replace("./quark.ts", new URL("../supabase/functions/sync-benefit-meal/quark.ts", import.meta.url).href);
   source = source.replace("../_shared/meal-policy.ts", new URL("../supabase/functions/_shared/meal-policy.ts", import.meta.url).href);
+  source = source.replace("../_shared/meal-schedule-days.ts", new URL("../supabase/functions/_shared/meal-schedule-days.ts", import.meta.url).href);
   source = source.replace("./details.ts", new URL("../supabase/functions/sync-benefit-meal/details.ts", import.meta.url).href);
   const output = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   const oldFetch = globalThis.fetch, oldDeno = globalThis.Deno;
@@ -21,6 +22,9 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
   let handler, role = "RH", medicalFailure = false, missingRates = false, missingMapping = true, saved, rateChanges, insertedRun;
   let detailsRateLimited = false;
   const person = employees[2];
+  const scheduled = employees[1];
+  const assignments = Object.fromEntries(Array.from({length: 30}, (_, index) => [`2026-11-${String(index + 1).padStart(2, "0")}`, index < 19 ? "M. 1" : index < 23 ? "M. 2" : "F"]));
+  let savedOverride;
   const savedDetails = new Map();
   const calls = [];
   globalThis.Deno = { env: { get: key => env[key] }, serve: callback => { handler = callback; } };
@@ -37,6 +41,14 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
       }
       if (url.pathname.endsWith("/benefit_meal_rate_versions")) return missingRates ? Response.json({ code: "42P01", message: "not installed" }, { status: 404 }) : Response.json([]);
       if (url.pathname.endsWith("/get_benefit_meal_rates")) return Response.json(rates);
+      if (url.pathname.endsWith("/rh_schedule_snapshots")) {
+        assert.equal(url.searchParams.get("schedule_month"), "eq.2026-11-01");
+        return Response.json([{ revision: 2, schedules: [{ city: "natal", sector: "desconexao", people: [{ name: scheduled.full_name, assignments }] }] }]);
+      }
+      if (url.pathname.endsWith("/benefit_meal_workday_overrides")) {
+        if (method === "POST") { savedOverride = JSON.parse(options.body); return new Response(null, { status: 201 }); }
+        return method === "DELETE" ? new Response(null, { status: 204 }) : Response.json([]);
+      }
       if (url.pathname.endsWith("/save_benefit_meal_rates")) { rateChanges=JSON.parse(options.body); return Response.json({saved:1,effectiveMonth:'2027-01-01'}); }
       if (url.pathname.endsWith("/benefit_meal_runs")) {
         if(method==="GET")return Response.json({status:"SUCCESS",period_start:"2026-09-26",queried_through:"2026-10-25"});
@@ -55,7 +67,7 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
         const ids=url.searchParams.get("snapshot_employee_id");
         return Response.json(ids?.includes(person.id)?[{snapshot_employee_id:person.id,employee_id:person.id,quark_details:savedDetails.get(person.id)??null}]:[]);
       }
-      if (url.pathname.endsWith("/complete_benefit_meal_versioned_run")) { saved = JSON.parse(options.body); return Response.json(run); }
+      if (url.pathname.endsWith("/complete_benefit_meal_planned_run")) { saved = JSON.parse(options.body); return Response.json(run); }
     }
     if (url.hostname === "quark.example.invalid") {
       assert.equal(new Headers(options.headers).get("Auth-Token"), "fictional-quark");
@@ -95,6 +107,8 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
     assert.equal((await request({ start: "2026-02-30", end: "2026-10-25" })).status, 400);
     assert.equal((await request({ start: "2099-01-01", end: "2099-01-25" })).status, 400);
     const response = await request(); assert.equal(response.status, 200); assert.equal((await response.json()).runId, run);
+    assert.deepEqual(saved.p_schedule_days, [{ employee_id: scheduled.id, days: 19 }]);
+    assert.equal(saved.p_schedule_revision, 2);
     assert.equal(saved.p_actor, actor); assert.equal(saved.p_rows.length, 1005); assert.equal(saved.p_rows[0].absence_days, 0); assert.equal(saved.p_rows[0].medical_days, 0); assert.equal(saved.p_rows[0].amount_due, null);
     assert.equal(saved.p_rows[0].calculation_version,2); assert.ok(saved.p_rows[0].rate_version_id); assert.deepEqual(insertedRun.rate_version_ids,rates.map(item=>item.id));
     assert.equal(saved.p_rows[0].daily_value, 25); assert.equal(saved.p_rows[0].calculation_status, "PENDING");
@@ -110,6 +124,12 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
     assert.equal(calls.some(call => call.path.includes("benefit_aggregation")), false);
     const sourceCalls=calls.filter(call=>/espelho-ponto|atestado-medico/.test(call.path)).length;
     env.QUARK_AUTH_TOKEN='';
+    assert.equal((await request({ action: "save_workdays", month: "2026-11", employeeId: scheduled.id, days: 31 })).status, 400);
+    assert.equal((await request({ action: "save_workdays", month: "2026-11", employeeId: scheduled.id, days: 0 })).status, 200);
+    assert.equal(savedOverride.updated_by, actor);
+    assert.equal(savedOverride.benefit_month, "2026-11-01");
+    assert.equal(savedOverride.days, 0);
+    assert.equal((await request({ action: "save_workdays", month: "2026-11", employeeId: scheduled.id, days: null })).status, 200);
     assert.equal((await request({action:'save_rates',actor:'spoofed',city:'NATAL',month:'2027-01',changes:[{group:'TECNICO',dailyCents:2700,fixedDays:null,expectedId:rates[0].id}],note:'Reajuste'})).status,200);
     assert.equal(rateChanges.p_actor,actor); assert.equal(rateChanges.p_month,'2027-01-01');
     assert.equal(calls.filter(call=>/espelho-ponto|atestado-medico/.test(call.path)).length,sourceCalls);

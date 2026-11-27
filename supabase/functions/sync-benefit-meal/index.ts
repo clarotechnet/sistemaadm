@@ -1,14 +1,17 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.114.0";
-import { buildMealRows, mealPeriod, mealQuarkDetailsPending, mealToday, MEAL_QUARK_BATCH_SIZE, type MealEmployee, type MealQuarkDetails } from "../_shared/meal-domain.ts";
+import { buildMealRows, maxMealPlannedDays, mealPeriod, mealQuarkDetailsPending, mealToday, MEAL_QUARK_BATCH_SIZE, type MealEmployee, type MealQuarkDetails } from "../_shared/meal-domain.ts";
 import { lookupMealQuarkDetails } from "./details.ts";
 import { createMealRequester, fetchMealUnit } from "./quark.ts";
 import { isMealMonth, type MealRateVersion } from "../_shared/meal-policy.ts";
+import { mealDaysFromSchedules } from "../_shared/meal-schedule-days.ts";
+import type { RhScheduleSnapshot } from "../_shared/rh-schedules.ts";
 
 const origin = "https://administrativo.clarotechnet.com.br";
 const allowed = new Set([origin, "http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:5174"]);
 const fields = "id,full_name,cpf,department,job_title,status,external_id,external_unit_id,external_unit_name,mapped_city";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const missingTable = (code?: string) => code === "42P01" || code === "PGRST205";
 function reply(request: Request, body: unknown, status = 200) {
   const requestOrigin = request.headers.get("origin") ?? "";
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": allowed.has(requestOrigin) ? requestOrigin : origin, "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", Vary: "Origin" } });
@@ -37,6 +40,21 @@ Deno.serve(async (request: Request) => {
     const { data, error } = await admin.rpc("save_benefit_meal_rates", { p_actor: user.id, p_city: String(body.city ?? ""), p_month: String(body.month) + "-01", p_changes: body.changes, p_note: String(body.note ?? "") });
     if (error) return reply(request, { error: error.message }, error.message.includes("mudaram durante") ? 409 : 400);
     return reply(request, { ok: true, ...data });
+  }
+  if (body.action === "save_workdays") {
+    const { month, employeeId, days } = body;
+    if (typeof month !== "string" || !isMealMonth(month) || typeof employeeId !== "string" || !uuid.test(employeeId)
+      || (days !== null && (typeof days !== "number" || !Number.isInteger(days) || days < 0 || days > maxMealPlannedDays(month)))) {
+      return reply(request, { error: "Informe um funcionário, a competência e uma quantidade válida de dias." }, 400);
+    }
+    const table = admin.from("benefit_meal_workday_overrides");
+    const benefitMonth = month + "-01";
+    const { error } = days === null
+      ? await table.delete().eq("benefit_month", benefitMonth).eq("employee_id", employeeId)
+      : await table.upsert({ benefit_month: benefitMonth, employee_id: employeeId, days, updated_by: user.id, updated_at: new Date().toISOString() },
+        { onConflict: "benefit_month,employee_id" });
+    if (error) return reply(request, { error: missingTable(error.code) ? "Instale os ajustes de dias previstos no Supabase RH." : "Não foi possível salvar os dias previstos." }, 400);
+    return reply(request, { ok: true });
   }
   if (body.action === "quark_details") {
     const runId = typeof body.runId === "string" ? body.runId : "";
@@ -115,8 +133,16 @@ Deno.serve(async (request: Request) => {
   const through = period.end < mealToday() ? period.end : mealToday();
   let runId: string | null = null;
   try {
-    const { data: ratesData, error: ratesError } = await admin.rpc("get_benefit_meal_rates", { p_month: period.benefitMonth + "-01" });
+    const benefitMonth = period.benefitMonth + "-01";
+    const [{ data: ratesData, error: ratesError }, { data: savedSchedule, error: scheduleError }, { error: workdayError }] = await Promise.all([
+      admin.rpc("get_benefit_meal_rates", { p_month: benefitMonth }),
+      admin.from("rh_schedule_snapshots").select("schedules,revision").eq("schedule_month", benefitMonth).maybeSingle(),
+      admin.from("benefit_meal_workday_overrides").select("employee_id").limit(0),
+    ]);
     if (ratesError) throw ratesError;
+    if (workdayError) throw missingTable(workdayError.code) ? new Error("Instale a atualização de dias previstos no Supabase RH.") : workdayError;
+    if (scheduleError && !missingTable(scheduleError.code)) throw scheduleError;
+    const schedule = savedSchedule as Pick<RhScheduleSnapshot, "schedules" | "revision"> | null;
     const rates = (ratesData ?? []) as MealRateVersion[];
     const employees: MealEmployee[] = [];
     let employeeFields = fields;
@@ -136,10 +162,11 @@ Deno.serve(async (request: Request) => {
       if (offset === 49000) throw new Error("Cadastro excede o limite de 50 mil funcionários.");
     }
     if (!employees.length) throw new Error("Nenhum funcionário cadastrado. Sincronize os funcionários primeiro.");
+    const scheduledDays = schedule ? mealDaysFromSchedules(employees, schedule.schedules, period.benefitMonth) : [];
     // Interrupted attempts never block a period permanently or replace old snapshots.
     const { error: cleanupError } = await admin.from("benefit_meal_runs").update({ status: "ERROR", completed_at: new Date().toISOString(), error_message: "Consulta anterior interrompida antes da conclusão." }).eq("status", "RUNNING").lt("started_at", new Date(Date.now() - 10 * 60000).toISOString());
     if (cleanupError) throw cleanupError;
-    const { data: run, error: runError } = await admin.from("benefit_meal_runs").insert({ period_start: period.start, period_end: period.end, benefit_month: period.benefitMonth + "-01", queried_through: through, triggered_by: user.id, triggered_by_name: profile.full_name, rate_version_ids: rates.map(rate => rate.id) }).select("id").single();
+    const { data: run, error: runError } = await admin.from("benefit_meal_runs").insert({ period_start: period.start, period_end: period.end, benefit_month: benefitMonth, queried_through: through, triggered_by: user.id, triggered_by_name: profile.full_name, rate_version_ids: rates.map(rate => rate.id) }).select("id").single();
     if (runError) throw new Error(runError.code === "23505" ? "Já existe uma consulta em andamento para este período. Aguarde." : runError.message);
     runId = run.id;
     const byUnit = new Map<string, Map<string, string>>();
@@ -157,12 +184,15 @@ Deno.serve(async (request: Request) => {
     const rows = buildMealRows(employees, events, coverage, { start: period.start, end: through }, { periodEnd: period.end, rates, benefitMonth: period.benefitMonth });
     const warnings = results.flatMap(result => result.coverage.issues.map(message => `Unidade ${result.coverage.unit_id}: ${message}`));
     if (through < period.end) warnings.unshift(`Período ainda aberto: ocorrências consultadas somente até ${through.split("-").reverse().join("/")}.`);
-    const { error: saveError } = await admin.rpc("complete_benefit_meal_versioned_run", { p_run_id: runId, p_actor: user.id, p_rows: rows, p_events: events, p_coverage: coverage, p_warnings: warnings });
+    const { error: saveError } = await admin.rpc("complete_benefit_meal_planned_run", {
+      p_run_id: runId, p_actor: user.id, p_rows: rows, p_events: events, p_coverage: coverage, p_warnings: warnings,
+      p_schedule_days: scheduledDays, p_schedule_revision: schedule?.revision ?? null,
+    });
     if (saveError) throw saveError;
     return reply(request, { ok: true, runId, rows: rows.length });
   } catch (error) {
     const failure = error as { code?: string; message?: string } | null;
-    const message = failure?.code === "PGRST202" ? "Instale a atualização dos valores de Vale Alimentação no banco RH. A consulta anterior foi preservada." : error instanceof Error ? error.message : failure?.message || "Não foi possível concluir a atualização.";
+    const message = failure?.code === "PGRST202" ? "Instale as atualizações de Vale Alimentação no banco RH. A consulta anterior foi preservada." : error instanceof Error ? error.message : failure?.message || "Não foi possível concluir a atualização.";
     if (runId) await admin.from("benefit_meal_runs").update({ status: "ERROR", completed_at: new Date().toISOString(), error_message: message.slice(0, 1000) }).eq("id", runId).eq("status", "RUNNING");
     return reply(request, { error: message }, 502);
   }

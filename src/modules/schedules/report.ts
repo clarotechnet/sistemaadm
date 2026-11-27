@@ -1,4 +1,7 @@
-import { isScheduleMonth, type RhSchedule } from "../../../supabase/functions/_shared/rh-schedules";
+import type { RhSchedule } from "../../../supabase/functions/_shared/rh-schedules";
+import { classifyScheduleDay, hasScheduleM2Rule, scheduleMonthDates } from "../../../supabase/functions/_shared/schedule-calendar";
+
+export { scheduleMonthDates } from "../../../supabase/functions/_shared/schedule-calendar";
 
 const normalize = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
 
@@ -6,17 +9,6 @@ const kindLabels = {
   work: "Trabalho / turno", off: "Folga", vacation: "Férias", leave: "Licença / afastamento",
   absence: "Falta no dia", certificate: "Atestado (AT)", empty: "Sem escala",
 };
-
-function codeKind(code: string): keyof typeof kindLabels {
-  const value = normalize(code);
-  if (!value) return "empty";
-  if (value === "f" || value.includes("folga") || value === "bh") return "off";
-  if (value.includes("falta")) return "absence";
-  if (value === "at" || value.includes("atest")) return "certificate";
-  if (value === "fe" || value.includes("ferias")) return "vacation";
-  if (value === "l" || /\b(lcc|lic|licenca|afast)/.test(value)) return "leave";
-  return "work";
-}
 
 function easter(year: number) {
   const a = year % 19, b = Math.floor(year / 100), c = year % 100;
@@ -63,13 +55,6 @@ function holidaysForSchedule(year: number, city: string) {
   return dates;
 }
 
-export function scheduleMonthDates(month: string) {
-  if (!isScheduleMonth(month)) throw new Error("Informe uma competência válida.");
-  const [year, number] = month.split("-").map(Number);
-  const days = new Date(Date.UTC(year, number, 0)).getUTCDate();
-  return Array.from({ length: days }, (_, index) => `${month}-${String(index + 1).padStart(2, "0")}`);
-}
-
 const scopeLabels: Record<string, string> = {
   mossoro: "Mossoró", "joao-pessoa": "João Pessoa", maceio: "Maceió", "adesao-servico": "Adesão-Serviço",
   mdu: "MDU", vt: "VT", desconexao: "Desconexão", construcao: "Construção", instalacao: "Instalação",
@@ -86,7 +71,7 @@ export function buildScheduleReport(schedules: readonly RhSchedule[], month: str
   const year = Number(month.slice(0, 4));
   return schedules.flatMap(schedule => {
     const holidays = holidaysForSchedule(year, normalize(schedule.city));
-    const hasM2Rule = ["mdu", "construcao", "desconexao"].includes(normalize(schedule.sector).replace(/[^a-z0-9]/g, ""));
+    const hasM2Rule = hasScheduleM2Rule(schedule.sector);
     const calendar = dates.map(date => ({
       date,
       specialDate: holidays.get(date) ?? (new Date(`${date}T00:00:00Z`).getUTCDay() === 0 ? "Domingo" : ""),
@@ -96,9 +81,7 @@ export function buildScheduleReport(schedules: readonly RhSchedule[], month: str
       let absences = 0, certificates = 0, unassigned = 0, onCall = 0, weekdayRest = 0;
       const days = calendar.map(({ date, specialDate }) => {
         const code = person.assignments[date] ?? "";
-        const kind = codeKind(code);
-        const excludedM2 = kind === "work" && hasM2Rule && normalize(code).replace(/[^a-z0-9]/g, "") === "m2";
-        const worked = kind === "work" && !excludedM2;
+        const { kind, excludedM2, worked } = classifyScheduleDay(code, hasM2Rule);
         const onCallDay = kind === "work" && Boolean(specialDate);
         if (worked) workedDays++;
         if (excludedM2) m2Days++;

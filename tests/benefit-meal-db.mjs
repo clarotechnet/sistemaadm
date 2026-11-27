@@ -205,6 +205,43 @@ try {
     await checkpoint('browser_apprentice_rpc', () => completeV2(openApprentice, apprenticePayload), /permission denied/);
     await sql.unsafe('reset role');
     passed.push('official apprentice job titles save zero on open periods with the existing Edge payload; historic values and RH-only access are preserved');
+    await sql.unsafe(await readFile('supabase/migrations/20261127151433_benefit_meal_planned_work_days.sql', 'utf8'));
+    await sql.unsafe('set local role service_role');
+    const plannedBase = { ...row, amount_due: null, daily_value: 25, planned_work_days: null, payable_days: null,
+      calculation_version: 2, calculation_status: 'PENDING', rate_version_id: chooseRate(frozenRates, 'NATAL', 'TECNICO').id,
+      calculation_notes: ['Dias previstos de trabalho no mês do benefício ainda não definidos.'] };
+    const createPlannedRun = async (through = '2026-11-25') => {
+      const id = await beginRun();
+      await sql`update public.benefit_meal_runs set queried_through=${through},rate_version_ids=${frozenRates.map(item=>item.id)}::uuid[] where id=${id}`;
+      return id;
+    };
+    const completePlan = (id, input=plannedBase, schedule=[{employee_id:employee,days:19}]) => sql`select public.complete_benefit_meal_planned_run(${id},${actor},${sql.json([input])},${sql.json([event])},'[]','[]',${sql.json(schedule)},2)`;
+    const getWorkdays = async id => (await sql`select planned_work_days::int as planned, schedule_work_days as scheduled, planned_days_source as source,payable_days::int as payable,amount_due::float8 as amount from public.benefit_meal_rows where run_id=${id}`)[0];
+    const scheduleRun = await createPlannedRun();
+    await checkpoint('invalid_schedule_days', () => completePlan(scheduleRun, plannedBase, [{employee_id:employee,days:32}]), /Dias previstos na escala inválidos/);
+    await completePlan(scheduleRun);
+    assert.deepEqual(await getWorkdays(scheduleRun), { planned:19,scheduled:19,source:'ESCALA',payable:18,amount:450 });
+    assert.equal((await sql`select schedule_revision from public.benefit_meal_runs where id=${scheduleRun}`)[0].schedule_revision,2);
+    await sql`insert into public.benefit_meal_workday_overrides(benefit_month,employee_id,days,updated_by) values('2026-12-01',${employee},0,${actor})`;
+    const manualRun = await createPlannedRun();
+    await completePlan(manualRun);
+    assert.deepEqual(await getWorkdays(manualRun), { planned:0,scheduled:19,source:'MANUAL',payable:0,amount:0 });
+    assert.equal((await getWorkdays(scheduleRun)).planned,19);
+    const openPlan = await createPlannedRun('2026-11-09');
+    await completePlan(openPlan, {...plannedBase,calculation_notes:[...plannedBase.calculation_notes,'Período aberto']}, []);
+    assert.deepEqual(await getWorkdays(openPlan), { planned:0,scheduled:null,source:'MANUAL',payable:null,amount:null });
+    const fixedPlan = await createPlannedRun();
+    await completePlan(fixedPlan, versionedRow);
+    assert.deepEqual(await getWorkdays(fixedPlan), { planned:24,scheduled:null,source:null,payable:23,amount:575 });
+    await checkpoint('manual_days_beyond_month', () => sql`insert into public.benefit_meal_workday_overrides(benefit_month,employee_id,days) values('2027-02-01',${employee},29)`, /check constraint/);
+    await sql.unsafe('reset role; set local role authenticated');
+    await sql`select set_config('request.jwt.claim.sub',${actor},true)`;
+    assert.equal((await sql`select days from public.benefit_meal_workday_overrides`)[0].days,0);
+    await checkpoint('browser_write_workdays', () => sql`update public.benefit_meal_workday_overrides set days=5`, /permission denied/);
+    await sql`select set_config('request.jwt.claim.sub',${viewer},true)`;
+    assert.equal((await sql`select count(*)::int as n from public.benefit_meal_workday_overrides`)[0].n,0);
+    await sql.unsafe('reset role');
+    passed.push('planned days capture the official count and manual precedence, preserve fixed bases and block payment on an open period');
     await sql`delete from public.employees where id=${employee}`;
     const [historical] = await sql`select employee_name,employee_id,snapshot_employee_id from public.benefit_meal_rows where run_id=${first}`;
     assert.equal(historical.employee_name, "Nome no snapshot"); assert.equal(historical.employee_id, null); assert.equal(historical.snapshot_employee_id, employee);
