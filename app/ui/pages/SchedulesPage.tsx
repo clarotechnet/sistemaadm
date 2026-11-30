@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CalendarDays, Download, RefreshCw } from "lucide-react";
+import { CalendarDays, Download, List, RefreshCw } from "lucide-react";
 import { isScheduleMonth, type RhScheduleSnapshot } from "../../../supabase/functions/_shared/rh-schedules";
 import { buildScheduleReport, scheduleMonthDates, scheduleScopeLabel, type ScheduleReportRow } from "../../../src/modules/schedules/report";
 import { downloadRhScheduleReport } from "../../../src/services/rh-schedule-export";
 import { loadRhScheduleSnapshot, syncRhSchedules } from "../../../src/services/rh-schedules";
 import { EmptyState } from "../components/Common";
 import { ScheduleCalendarDialog } from "./ScheduleCalendarDialog";
+import { ScheduleMap } from "./ScheduleMap";
 import "./schedules.css";
 
 type LoadResult = { month: string; snapshot: RhScheduleSnapshot | null; error?: string };
@@ -31,6 +32,7 @@ export function SchedulesPage() {
   const [sector, setSector] = useState("");
   const [query, setQuery] = useState("");
   const [day, setDay] = useState("");
+  const [showMap, setShowMap] = useState(false);
   const [calendar, setCalendar] = useState<{ rows: ScheduleReportRow[]; initialIndex: number; month: string } | null>(null);
   const validMonth = isScheduleMonth(month);
   const currentLoad = loaded?.month === month ? loaded : null;
@@ -52,9 +54,13 @@ export function SchedulesPage() {
   const cities = orderedOptions(snapshot?.schedules.map(schedule => schedule.city) ?? []);
   const sectors = orderedOptions(snapshot?.schedules.filter(schedule => !city || schedule.city === city).map(schedule => schedule.sector) ?? []);
   const search = searchText(query);
-  const visibleRows = report.filter(row => (!city || row.city === city) && (!sector || row.sector === sector)
-    && (!search || searchText(`${row.name} ${row.login}`).includes(search)));
+  const visibleRows = useMemo(() => report.filter(row => (!city || row.city === city) && (!sector || row.sector === sector)
+    && (!search || searchText(`${row.name} ${row.login}`).includes(search))), [report, city, sector, search]);
   const dayIndex = day ? Number(day.slice(-2)) - 1 : -1;
+
+  function openCalendar(index: number) {
+    setCalendar({ rows: visibleRows, initialIndex: index, month });
+  }
 
   function changeMonth(value: string) {
     if (value === month) return;
@@ -137,7 +143,7 @@ export function SchedulesPage() {
     </section>}
 
     {snapshot && <section className="surface rh-schedule-results" aria-label="Escala salva">
-      <div className="rh-schedule-filters">
+      <div className={`rh-schedule-filters${showMap ? " rh-schedule-filters-map" : ""}`}>
         <label className="field"><span>Colaborador</span>
           <input type="search" placeholder="Nome ou login" value={query} onChange={event => setQuery(event.target.value)} />
         </label>
@@ -153,15 +159,25 @@ export function SchedulesPage() {
             {sectors.map(value => <option key={value} value={value}>{scheduleScopeLabel(value)}</option>)}
           </select>
         </label>
-        <label className="field"><span>Data na escala</span>
+        {!showMap && <label className="field"><span>Data na escala</span>
           <select aria-label="Data na escala" value={day} onChange={event => setDay(event.target.value)}>
             <option value="">Resumo do mês</option>
             {scheduleMonthDates(month).map(date => <option key={date} value={date}>{shortDate(date)}</option>)}
           </select>
-        </label>
+        </label>}
       </div>
-      <p className="rh-schedule-summary">{visibleRows.length} registro(s) na escala. O Excel inclui o mês inteiro para os colaboradores dos filtros.</p>
-      {visibleRows.length ? <div className="table-scroll rh-schedule-scroll" role="region" aria-label="Registros de escala">
+      <div className="rh-schedule-view-bar">
+        <p className="rh-schedule-summary">
+          {visibleRows.length} {visibleRows.length === 1 ? "registro" : "registros"} na escala.
+          {!showMap && " O Excel inclui o mês inteiro para os colaboradores dos filtros."}
+        </p>
+        <div className="rh-schedule-view-switch" role="group" aria-label="Formato da escala">
+          <button type="button" aria-pressed={!showMap} onClick={() => setShowMap(false)}><List size={15} aria-hidden="true" />Resumo</button>
+          <button type="button" aria-pressed={showMap} onClick={() => setShowMap(true)}><CalendarDays size={15} aria-hidden="true" />Mapa da escala</button>
+        </div>
+      </div>
+      {visibleRows.length > 0 && showMap && <ScheduleMap rows={visibleRows} month={month} onOpenPerson={openCalendar} />}
+      {visibleRows.length > 0 && !showMap && <div className="table-scroll rh-schedule-scroll" role="region" aria-label="Registros de escala">
         <table className="data-table rh-schedule-table">
           <thead><tr>
             <th scope="col">Colaborador</th><th scope="col">Cidade / Frente</th>
@@ -177,7 +193,7 @@ export function SchedulesPage() {
             const personDetails = [row.jobTitle, row.login && `Login ${row.login}`].filter(Boolean).join(" · ");
             return <tr key={`${row.city}/${row.sector}/${index}`}>
               <td>
-                <button className="rh-schedule-person" type="button" aria-haspopup="dialog" onClick={() => setCalendar({ rows: visibleRows, initialIndex: index, month })}>
+                <button className="rh-schedule-person" type="button" aria-haspopup="dialog" onClick={() => openCalendar(index)}>
                   <CalendarDays size={15} aria-hidden="true" /><strong>{row.name}</strong>
                 </button>
                 {personDetails && <small>{personDetails}</small>}
@@ -195,7 +211,8 @@ export function SchedulesPage() {
             </tr>;
           })}</tbody>
         </table>
-      </div> : <EmptyState icon={<CalendarDays />} title="Nenhum colaborador nos filtros" description="Altere os filtros para ver outros registros da competência." />}
+      </div>}
+      {visibleRows.length === 0 && <EmptyState icon={<CalendarDays />} title="Nenhum colaborador nos filtros" description="Altere os filtros para ver outros registros da competência." />}
     </section>}
     {calendar && <ScheduleCalendarDialog {...calendar} onClose={() => setCalendar(null)} />}
   </div>;
