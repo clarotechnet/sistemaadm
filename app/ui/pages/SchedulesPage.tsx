@@ -33,7 +33,7 @@ export function SchedulesPage() {
   const [query, setQuery] = useState("");
   const [day, setDay] = useState("");
   const [showMap, setShowMap] = useState(false);
-  const [calendar, setCalendar] = useState<{ rows: ScheduleReportRow[]; initialIndex: number; month: string } | null>(null);
+  const [calendar, setCalendar] = useState<{ rows: readonly ScheduleReportRow[]; initialIndex: number; month: string } | null>(null);
   const validMonth = isScheduleMonth(month);
   const currentLoad = loaded?.month === month ? loaded : null;
   const loading = validMonth && !currentLoad;
@@ -58,8 +58,8 @@ export function SchedulesPage() {
     && (!search || searchText(`${row.name} ${row.login}`).includes(search))), [report, city, sector, search]);
   const dayIndex = day ? Number(day.slice(-2)) - 1 : -1;
 
-  function openCalendar(index: number) {
-    setCalendar({ rows: visibleRows, initialIndex: index, month });
+  function openCalendar(index: number, rows: readonly ScheduleReportRow[] = visibleRows) {
+    setCalendar({ rows, initialIndex: index, month });
   }
 
   function changeMonth(value: string) {
