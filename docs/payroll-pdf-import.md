@@ -16,6 +16,8 @@ Leitor específico para o **Extrato Mensal / Folha Mensal** digital, em A4 retra
 
 A leitura reconstrói linhas/colunas por posição dos itens PDF.js, sem assumir que a ordem textual do arquivo seja a ordem de leitura. Referência e pagamento são campos distintos: `21:55` é preservado e convertido em 1.315 minutos; `347,75 P` é um provento de R$ 347,75. O percentual da rubrica (60%, 70%, 100% etc.) também é preservado, quando explícito. Referências não monetárias nunca são somadas ao salário líquido. O tipo P/D do relatório prevalece sobre a classificação pelo nome, inclusive em férias e rescisões.
 
+Quando o PDF.js junta a referência ao fim do texto da rubrica, o importador consulta as posições originais de desenho da página. A separação exige uma referência identificável na mesma linha e na coluna correta.
+
 Por CPF ficam preservados nome, líquido, proventos, descontos, salário contratual, situação histórica, admissão válida, matrícula/código do extrato, cargo, centro de custo/departamento/filial, rubricas, referências, página e observações. Contribuintes ficam identificados separadamente. Datas como `00/00/0000` permanecem apenas no texto original, nunca como datas válidas. Nada atualiza automaticamente o cadastro/situação atual do QuarkRH. Saúde e Odonto utilizam os descontos monetários das rubricas correspondentes, no mesmo consolidado já usado pelo sistema.
 
 Nas rubricas de horas extras com percentual, o leitor também aceita a convenção

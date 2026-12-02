@@ -4,7 +4,8 @@ import {normalizeHeader} from "../../utils/text";
 import {overtimeRate} from "../overtime/common";
 import {pdfOvertimeDuration,pdfOvertimeIssues} from "./pdf-overtime";
 
-export interface PayrollPdfItem {text:string;x:number;y:number;width:number;height:number}
+export interface PayrollPdfTextRun {text:string;x:number;y:number}
+export interface PayrollPdfItem extends PayrollPdfTextRun {width:number;height:number}
 export interface PayrollPdfPage {number:number;width:number;height:number;items:PayrollPdfItem[]}
 type Line={y:number;items:PayrollPdfItem[];text:string};
 export interface PayrollPdfResult {
@@ -13,6 +14,12 @@ export interface PayrollPdfResult {
   checks:string[];
 }
 const moneyPattern="-?(?:\\d{1,3}(?:\\.\\d{3})+|\\d+),\\d{2}";
+const referencePattern=`(?:${moneyPattern}|\\d+:\\d{2})`;
+const numericReference=new RegExp(`^${referencePattern}$`);
+const eventColumns={
+  left:{label:-2,reference:175,amount:220,end:282},
+  right:{label:285,reference:450,amount:500,end:570},
+};
 const cpfPattern=/(?<!\d)\d{3}\.\d{3}\.\d{3}-\d{2}(?!\d)/;
 const cents=(value:number)=>Math.round(value*100);
 const money=(value:string)=>Number(value.replaceAll(".","").replace(",","."));
@@ -28,6 +35,41 @@ export function payrollPdfLines(page:PayrollPdfPage):Line[]{
   for(const item of items){const last=rows.at(-1);if(last&&Math.abs(last.y-item.y)<=2)last.items.push(item);else rows.push({y:item.y,items:[item]});}
   return rows.map(row=>{const sorted=row.items.sort((a,b)=>a.x-b.x);return{...row,items:sorted,text:sorted.map(item=>item.text).join(" ")};});
 }
+
+export async function recoverPayrollPdfReferences(
+  page:PayrollPdfPage,
+  loadRuns:()=>Promise<readonly PayrollPdfTextRun[]>,
+):Promise<PayrollPdfPage>{
+  const scaleX=595.273/page.width, lineTolerance=2*page.height/841.886;
+  const sameLine=(a:PayrollPdfTextRun,b:PayrollPdfTextRun)=>Math.abs(a.y-b.y)<=lineTolerance;
+  const candidates=new Map<PayrollPdfItem,{start:number;end:number}>();
+  for(const item of page.items){
+    if(!/\p{L}/u.test(item.text)||!/[,:]\d{2}\s*$/.test(item.text))continue;
+    const x=item.x*scaleX,right=(item.x+item.width)*scaleX;
+    const bounds=Object.values(eventColumns).find(column=>x>=column.label&&x<column.reference&&right>=column.reference);
+    if(!bounds)continue;
+    const start=bounds.reference/scaleX,end=bounds.amount/scaleX;
+    const alreadySeparated=page.items.some(other=>other.x>=start&&other.x<end&&sameLine(item,other)&&numericReference.test(other.text.trim()));
+    if(!alreadySeparated)candidates.set(item,{start,end});
+  }
+  if(!candidates.size)return page;
+
+  const runs=await loadRuns();
+  const items=page.items.flatMap(item=>{
+    const band=candidates.get(item);
+    if(!band)return[item];
+    const label=item.text.trimEnd();
+    const matches=runs.filter(run=>run.x>=band.start&&run.x<band.end&&run.x<item.x+item.width&&sameLine(item,run)
+      &&numericReference.test(run.text)&&label.endsWith(run.text));
+    if(matches.length!==1)return[item];
+    // The drawing positions confirm the suffix even when PDF.js joins it to a contract number.
+    const ref=matches[0];
+    return[{...item,text:label.slice(0,-ref.text.length).trimEnd(),width:ref.x-item.x},
+      {...item,...ref,width:0}];
+  });
+  return{...page,items};
+}
+
 const column=(line:Line,start:number,end:number)=>line.items.filter(item=>item.x>=start&&item.x<end).map(item=>item.text).join(" ").trim();
 function valueAfter(line:Line,label:string,end=Infinity):string {
   const index=line.items.findIndex(item=>normalizeHeader(item.text)===normalizeHeader(label));
@@ -51,13 +93,13 @@ function reference(raw:string,label:string,page:number):PayrollEventReference{
   return{raw,unit:/PERICULOSIDADE|INSALUBRIDADE|I ?N ?S ?S|I ?R ?R ?F|IMPOSTO DE RENDA|PERCENTUAL/.test(normalized)?"percentage":/PLANO|EMPRESTIMO|CRED.*TRAB/.test(normalized)?"amount":"quantity",...(rate?{rate:Number(rate[1].replace(",","."))}:{}),page};
 }
 function readEvent(line:Line,side:"left"|"right",page:number):PayrollAuditEvent|null{
-  const left=side==="left";
-  let labelText=column(line,left?-2:285,left?175:450),rawReference=column(line,left?175:450,left?220:500);
+  const bounds=eventColumns[side];
+  let labelText=column(line,bounds.label,bounds.reference),rawReference=column(line,bounds.reference,bounds.amount);
   // PDF.js can join a long loan label with its right-aligned reference.
   // Only detach a terminal numeric reference, never contract-number digits.
-  if(!rawReference){const joined=labelText.match(new RegExp(`\\s+(${moneyPattern}|\\d+:\\d{2})$`));if(joined){rawReference=joined[1];labelText=labelText.slice(0,-joined[0].length);}}
+  if(!rawReference){const joined=labelText.match(new RegExp(`\\s+(${referencePattern})$`));if(joined){rawReference=joined[1];labelText=labelText.slice(0,-joined[0].length);}}
   const code=labelText.match(/^(\d+)\s+(.+)$/);if(!code)return null;
-  const amountText=column(line,left?220:500,left?282:570),amount=amountText.match(new RegExp(`^(${moneyPattern})\\s*([PD])$`));
+  const amountText=column(line,bounds.amount,bounds.end),amount=amountText.match(new RegExp(`^(${moneyPattern})\\s*([PD])$`));
   if(!amount)fail(page,`valor/tipo da rubrica ${code[1]} não reconhecido.`);
   if(!rawReference)fail(page,`referência ausente na rubrica ${code[1]}.`);
   return{key:normalizeHeader(labelText),code:code[1],label:code[2],kind:amount![2]==="P"?"earning":"deduction",category:classifyPayrollEvent(code[2])?.category??"other",value:money(amount![1]),origin:"PDF",references:[reference(rawReference,code[2],page)]};

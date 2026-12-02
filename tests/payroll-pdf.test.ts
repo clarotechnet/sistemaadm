@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {parsePayrollPdf} from "../src/modules/payroll/pdf-parser";
+import {parsePayrollPdf,recoverPayrollPdfReferences} from "../src/modules/payroll/pdf-parser";
 import {analyzePayrollFile} from "../src/services/payroll-import";
 import {payrollPdfFixture} from "./fixtures/payroll-pdf";
 import {mergeAuditData,normalizePayrollAuditEvents} from "../src/modules/payroll/audit-fields";
@@ -65,6 +65,31 @@ test("PDF extraction ignores source ordering and artificial whitespace",()=>{
   const pages=payrollPdfFixture(),expected=parsePayrollPdf(pages);
   for(const page of pages){page.items.reverse();page.items.push({text:" ",x:0,y:144,width:500,height:7});}
   assert.deepEqual(parsePayrollPdf(pages),expected);
+});
+
+test("PDF text runs recover a reference glued to a contract number without using the payment value",async()=>{
+  const pages=payrollPdfFixture();
+  for(const page of pages)page.items.find(item=>item.text==="228")!.text="229";
+  const merged=pages[0].items.find(item=>item.text.includes("CONTRATO123"))!;
+  const label="DESC. EMP. CRED. TRAB Nº 11111111ADT002";
+  Object.assign(merged,{text:`${label}12,34`,width:171});
+  assert.throws(()=>parsePayrollPdf(pages),/referência ausente na rubrica 229/);
+
+  const recovered=await recoverPayrollPdfReferences(pages[0],async()=>[
+    {text:label,x:322,y:501},
+    {text:"12,34",x:476,y:501},
+    {text:"10,00",x:524,y:501},
+  ]);
+  const result=parsePayrollPdf([recovered,pages[1]]);
+  const deduction=result.records[2].audit!.events.find(event=>event.code==="229")!;
+  assert.equal(deduction.label,label);
+  assert.equal(deduction.kind,"deduction");
+  assert.equal(deduction.value,10);
+  assert.deepEqual(deduction.references,[{raw:"12,34",unit:"amount",page:1}]);
+  assert.equal(result.totals.liquid,2094.69);
+
+  const unrelated=await recoverPayrollPdfReferences(pages[0],async()=>[{text:"12,34",x:476,y:510}]);
+  assert.throws(()=>parsePayrollPdf([unrelated,pages[1]]),/referência ausente na rubrica 229/);
 });
 
 test("unrecognized, scanned, partial, mixed and inconsistent PDFs fail closed",()=>{

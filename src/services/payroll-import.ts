@@ -1,7 +1,8 @@
 import type {ActivePayroll} from "../types";
-import {parsePayrollPdf,type PayrollPdfPage} from "../modules/payroll/pdf-parser";
+import {parsePayrollPdf,recoverPayrollPdfReferences,type PayrollPdfPage} from "../modules/payroll/pdf-parser";
 import {processPayroll} from "../modules/payroll/processor";
 import {readExcel} from "./excel";
+import {readPayrollPdfTextRuns} from "./payroll-pdf-text-runs";
 
 export interface PayrollImportAnalysis {
   payroll:ActivePayroll;
@@ -39,11 +40,12 @@ export async function analyzePayrollFile(file:File,competence:string,importedBy:
       try{
         const viewport=page.getViewport({scale:1}),content=await page.getTextContent();
         if(content.items.length>100000)throw new Error(`Página ${number} muito complexa. Use o extrato original ou Excel.`);
-        pages.push({number,width:viewport.width,height:viewport.height,items:content.items.flatMap(item=>{
+        const payrollPage:PayrollPdfPage={number,width:viewport.width,height:viewport.height,items:content.items.flatMap(item=>{
           if(!("str" in item)||!item.str.trim())return[];
           const transform=pdfjs.Util.transform(viewport.transform,item.transform);
           return[{text:item.str,x:transform[4],y:transform[5],width:item.width,height:item.height}];
-        })});
+        })};
+        pages.push(await recoverPayrollPdfReferences(payrollPage,()=>readPayrollPdfTextRuns(page,viewport.transform,pdfjs)));
       }finally{page.cleanup();}
     }
     result=parsePayrollPdf(pages);
