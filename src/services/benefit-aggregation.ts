@@ -130,15 +130,40 @@ export async function useFleetMaintenance(competence:string,aggregationId:string
 }
 
 export async function saveAggregationMaintenance(competence:string,aggregationId:string,days:number){
-  const month=competence.match(/^\d{4}-\d{2}$/)?.[0];
-  if(!month)throw new Error("Competência inválida.");
-  const normalized=Math.max(0,Math.min(30,Math.trunc(Number(days)||0)));
-  const supabase=createSupabaseBrowserClient();
-  const {data,error}=await supabase.rpc("set_benefit_aggregation_maintenance",{
-    p_competence:month+"-01",p_aggregation_id:aggregationId,p_days:normalized,
+  const {data,error}=await createSupabaseBrowserClient().rpc("confirm_benefit_aggregation_maintenance",{
+    p_competence:fleetCompetence(competence),p_aggregation_id:aggregationId,p_days:days,
   });
-  if(error)throw error;
+  if(error?.code==="PGRST202")throw new Error("A confirmação de ajustes precisa ser instalada no Supabase do RH.");
+  if(error)throw new Error(error.message);
   return data as {ok?:boolean;rows?:number;maintenanceVehicleDays?:number};
+}
+
+export type AggregationMaintenanceChange={
+  id:string;
+  previous_days:number;
+  new_days:number;
+  previous_source:"MANUAL"|"FROTA"|"SEM_AJUSTE";
+  recorded_by_name:string|null;
+  recorded_at:string;
+};
+
+export async function listAggregationMaintenanceHistory(competence:string,aggregationId:string){
+  const month=fleetCompetence(competence);
+  const supabase=createSupabaseBrowserClient();
+  const history:AggregationMaintenanceChange[]=[];
+  const pageSize=500;
+  for(let offset=0;;offset+=pageSize){
+    const {data,error}=await supabase.from("benefit_aggregation_maintenance_history")
+      .select("id,previous_days,new_days,previous_source,recorded_by_name,recorded_at")
+      .eq("competence",month).eq("aggregation_id",aggregationId)
+      .order("recorded_at",{ascending:false}).order("id",{ascending:false})
+      .range(offset,offset+pageSize-1);
+    if(error?.code==="PGRST205"||error?.code==="42P01")throw new Error("O histórico de ajustes precisa ser instalado no Supabase do RH.");
+    if(error)throw new Error(error.message);
+    const page=(data??[]) as AggregationMaintenanceChange[];
+    history.push(...page);
+    if(page.length<pageSize)return history;
+  }
 }
 
 function safeSheetName(value:string,fallback:string){

@@ -1,5 +1,60 @@
-.fleet-maintenance-source{display:flex;flex-direction:column;align-items:center;gap:4px;margin-top:5px;font-size:11px;white-space:normal;min-width:112px}
-.fleet-maintenance-source small{font-size:11px}
-.fleet-maintenance-action{border:0;background:transparent;color:var(--accent,#e0353b);cursor:pointer;font-size:11px;padding:3px 5px;text-decoration:underline;text-underline-offset:3px}
+.fleet-maintenance-cell { display: flex; align-items: center; gap: 8px; text-align: left; }
+.fleet-maintenance-cell .maintenance-days-input { flex: none; }
+.fleet-maintenance-details { display: grid; gap: 2px; min-width: 0; }
+.fleet-maintenance-source, .fleet-maintenance-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; }
+.fleet-maintenance-source small { font-size: 11px; line-height: 1.25; }
+.fleet-maintenance-action {
+  min-height: 24px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent, #e0353b);
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .fleet-maintenance-action:disabled{cursor:wait;opacity:.6}
 .aggregation-monthly-actions{flex-wrap:wrap}
+
+.fleet-maintenance-dialog {
+  width: min(440px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 16px 52px #0005;
+}
+.fleet-maintenance-dialog::backdrop { background: #090c12a8; }
+.fleet-maintenance-dialog h3 { margin: 0 0 6px; font-size: 17px; }
+.fleet-maintenance-dialog p { margin: 8px 0; }
+.fleet-maintenance-dialog .modal-actions { margin-top: 16px; flex-wrap: wrap; }
+.fleet-maintenance-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 16px 0;
+}
+.fleet-maintenance-comparison div {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.fleet-maintenance-comparison dd { margin: 4px 0 0; font-size: 22px; font-weight: 700; }
+.fleet-maintenance-history { width: min(560px, calc(100% - 32px)); }
+.fleet-maintenance-changes { list-style: none; padding: 0; margin: 12px 0; }
+.fleet-maintenance-changes li {
+  display: grid;
+  gap: 4px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.fleet-maintenance-changes li div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.fleet-maintenance-changes time, .fleet-maintenance-changes small { font-size: 12px; }
+.fleet-maintenance-error { color: var(--danger, #d6262c); }

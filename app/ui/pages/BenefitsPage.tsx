@@ -15,6 +15,7 @@ import { PlanBenefitModule } from "./PlanBenefitModule";
 import { MealBenefitModule } from "./MealBenefitModule";
 import { AggregationSyncNotice } from "../components/AggregationSyncNotice";
 import { FleetSyncNotice } from "../components/FleetSyncNotice";
+import { AggregationMaintenanceDialog, type AggregationMaintenanceDialogRequest } from "./AggregationMaintenanceDialog";
 import "./fleet-maintenance.css";
 
 type BenefitTool="aggregation"|"meal"|"health"|"dental";
@@ -71,7 +72,7 @@ function AggregationModule(){
     const q=query.trim().toLocaleLowerCase("pt-BR"); const digits=query.replace(/\D/g,"");
     return (company==="TODAS"||item.company===company)&&(city==="TODAS"||item.city===city)&&(!q||item.employeeName.toLocaleLowerCase("pt-BR").includes(q)||(digits&&item.cpf.includes(digits)));
   }),[base,query,company,city]);
-  const monthlyScope=useMemo(()=>monthly.filter(item=>(company==="TODAS"||item.company===company)&&(city==="TODAS"||item.city===city)),[monthly,company,city]);
+  const monthlyScope=useMemo(()=>monthly.filter(item=>item.competence===competence&&(company==="TODAS"||item.company===company)&&(city==="TODAS"||item.city===city)),[monthly,competence,company,city]);
   const filteredMonthlyBase=useMemo(()=>monthlyScope.filter(item=>{
     const q=query.trim().toLocaleLowerCase("pt-BR"); const digits=query.replace(/\D/g,"");
     return !q||item.employeeName.toLocaleLowerCase("pt-BR").includes(q)||(digits&&item.cpf.includes(digits));
@@ -218,7 +219,7 @@ function AggregationModule(){
         <select value={city} onChange={e=>{setCity(e.target.value);setDifferenceOnly(false)}}><option value="TODAS">Todas as cidades</option>{cities.map(item=><option key={item}>{item}</option>)}</select>
         {tab==="base"?<div className="aggregation-base-actions"><label className={`button secondary ${importing?"disabled":""}`}><Upload size={16}/>{importing?"Importando...":"Importar / Atualizar base"}<input type="file" accept=".xls,.xlsx" disabled={importing} hidden onChange={e=>{const file=e.target.files?.[0];if(file)void importBase(file);e.currentTarget.value=""}}/></label><button className="button primary" onClick={()=>startEdit()}><Plus size={16}/> Adicionar novo agregado</button></div>:<div className="aggregation-monthly-actions"><label className="aggregation-competence"><CalendarDays size={16}/><input type="month" disabled={syncing||fleetSyncing} value={competence} onChange={e=>{setCompetence(e.target.value);setDifferenceOnly(false)}}/></label><button className="button secondary" title="Exporta CPF e Valor a receber dos filtros atuais, separados por empresa." disabled={exporting||!filteredMonthlyBase.length} onClick={()=>void exportPayment()}><FileSpreadsheet size={16}/>{exporting?"Gerando...":"Relatório de pagamento"}</button><button className="button secondary" disabled={syncing||fleetSyncing||!fleetConfigured} onClick={()=>void syncFleet()}><CarFront className={fleetSyncing?"spin":""} size={16}/>{fleetSyncing?"Consultando Frota...":"Atualizar Frota"}</button><button className="button primary" disabled={syncing||fleetSyncing} onClick={()=>void sync()}><RefreshCw className={syncing?"spin":""} size={16}/>{syncing?"Consultando...":"Atualizar pelo QuarkRH"}</button></div>}
       </div>
-      {tab==="base"?<BaseTable rows={filtered} loading={loading} maskCpf={app.settings.maskCpf} onEdit={startEdit}/>:<MonthlyTable key={`${competence}:${syncRevision}`} rows={filteredMonthly} maskCpf={app.settings.maskCpf} differenceOnly={effectiveDifferenceOnly} competence={competence} onSaved={reloadMonthly}/>}
+      {tab==="base"?<BaseTable rows={filtered} loading={loading} maskCpf={app.settings.maskCpf} onEdit={startEdit}/>:<MonthlyTable key={`${competence}:${syncRevision}`} rows={filteredMonthly} maskCpf={app.settings.maskCpf} differenceOnly={effectiveDifferenceOnly} syncing={syncing||fleetSyncing} onSaved={reloadMonthly}/>}
     </section>
     {tab==="monthly"&&<div className="inline-warning aggregation-rule"><CalendarDays/><span><strong>Regra de cálculo</strong> Divisor fixo de 30 dias. Faltas, atestados, férias e manutenção de veículo são somados; até 3 dias não há desconto. A partir de 4 dias, todos os dias acumulados são descontados. Admissões e desligamentos continuam proporcionais ao período trabalhado.</span></div>}
     </>}
@@ -231,37 +232,113 @@ function BaseTable({rows,loading,maskCpf,onEdit}:{rows:AggregationBaseRecord[];l
   </tbody></table>{!rows.length&&<div className="table-empty">Nenhum agregado corresponde aos filtros aplicados.</div>}</div>;
 }
 
-function MonthlyTable({rows,maskCpf,differenceOnly,competence,onSaved}:{rows:AggregationMonthlyRecord[];maskCpf:boolean;differenceOnly:boolean;competence:string;onSaved:()=>Promise<void>}){
-  const app=useApp();
-  const[drafts,setDrafts]=useState<Record<string,string>>({});
-  const[savingId,setSavingId]=useState("");
-  const saveMaintenance=async(item:AggregationMonthlyRecord,force=false)=>{
-    const raw=drafts[item.id]??String(item.maintenanceVehicleDays);
-    const days=Math.max(0,Math.min(30,Math.trunc(Number(raw)||0)));
-    setDrafts(current=>({...current,[item.id]:String(days)}));
-    if(days===item.maintenanceVehicleDays&&!force)return;
-    setSavingId(item.id);
-    try{
-      await saveAggregationMaintenance(competence,item.aggregationId,days);
+function MonthlyTable({ rows, maskCpf, differenceOnly, syncing, onSaved }: {
+  rows: AggregationMonthlyRecord[];
+  maskCpf: boolean;
+  differenceOnly: boolean;
+  syncing: boolean;
+  onSaved: () => Promise<void>;
+}) {
+  const app = useApp();
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [dialog, setDialog] = useState<AggregationMaintenanceDialogRequest | null>(null);
+  const [usingFleet, setUsingFleet] = useState(false);
+  const editingDisabled = syncing || usingFleet;
+
+  function clearDraft(id: string) {
+    setDrafts(current => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }
+
+  function requestAdjustment(item: AggregationMonthlyRecord, force = false) {
+    if (editingDisabled || dialog) return;
+    const raw = drafts[item.id] ?? String(item.maintenanceVehicleDays);
+    const days = Number(raw);
+    if (!raw.trim() || (days === item.maintenanceVehicleDays && !force)) {
+      clearDraft(item.id);
+      return;
+    }
+    if (!Number.isInteger(days) || days < 0 || days > 30) {
+      clearDraft(item.id);
+      app.toast("warning", "Confira os dias de manutenção", "Informe um número inteiro entre 0 e 30.");
+      return;
+    }
+    setDialog({ kind: "confirm", item, days });
+  }
+
+  async function confirmAdjustment(item: AggregationMonthlyRecord, days: number) {
+    await saveAggregationMaintenance(item.competence, item.aggregationId, days);
+    await onSaved();
+    app.toast("success", "Ajuste manual registrado", `${item.employeeName} · ${days} dia(s)`);
+  }
+
+  async function useAutomatic(item: AggregationMonthlyRecord) {
+    if (editingDisabled || dialog) return;
+    setUsingFleet(true);
+    try {
+      await useFleetMaintenance(item.competence, item.aggregationId);
       await onSaved();
-      setDrafts(current=>{const next={...current};delete next[item.id];return next});
-      app.toast("success","Manutenção de veículo atualizada",`${item.employeeName}: ${days} dia(s).`);
-    }catch(e){
-      setDrafts(current=>({...current,[item.id]:String(item.maintenanceVehicleDays)}));
-      app.toast("error","Não foi possível salvar a manutenção do veículo",e instanceof Error?e.message:undefined);
-    }finally{setSavingId("")}
-  };
-  const useAutomatic=async(item:AggregationMonthlyRecord)=>{
-    setSavingId(item.id);
-    try{
-      await useFleetMaintenance(competence,item.aggregationId);
-      await onSaved();
-      setDrafts(current=>{const next={...current};delete next[item.id];return next});
-      app.toast("success","Dias automáticos da Frota selecionados",item.employeeName);
-    }catch(e){app.toast("error","Não foi possível usar os dias da Frota",e instanceof Error?e.message:undefined)}
-    finally{setSavingId("")}
-  };
-  return <div className="table-scroll"><table className="data-table aggregation-table monthly"><thead><tr><th>Data</th><th>Colaborador</th><th>CPF</th><th className="right">Valor base</th><th className="center">Faltas</th><th className="center">Atestado</th><th className="center">Férias</th><th className="center">Manutenção veículo</th><th className="right">Valor a receber</th><th>Status</th></tr></thead><tbody>
-    {rows.map(item=><tr className={hasPaymentDifference(item)?"row-warning":undefined} key={item.id}><td>{item.competence.split("-").reverse().join("/")}</td><td><strong>{item.employeeName}</strong><small>{item.company} · {item.city}</small></td><td className="mono">{formatCpf(item.cpf,maskCpf)}</td><td className="right">{formatMoney(item.baseValue)}</td><td className="center">{item.absenceDays}</td><td className="center">{item.medicalDays}</td><td className="center">{item.vacationDays}</td><td className="center"><input className="maintenance-days-input" type="number" min={0} max={30} step={1} disabled={Boolean(savingId)} value={drafts[item.id]??String(item.maintenanceVehicleDays)} onChange={e=>setDrafts(current=>({...current,[item.id]:e.target.value.replace(/[^0-9]/g,"")}))} onBlur={()=>void saveMaintenance(item)} onKeyDown={e=>{if(e.key==="Enter")e.currentTarget.blur()}} aria-label={`Manutenção de veículo de ${item.employeeName}`}/><div className="fleet-maintenance-source"><small>{item.maintenanceIsManual?"Ajuste manual":item.fleetMaintenanceDays!=null?"Automático · Frota":"Sem ajuste"}</small>{item.fleetMaintenanceDays!=null&&<small title={item.fleetSyncedAt?`Consulta em ${new Date(item.fleetSyncedAt).toLocaleString("pt-BR")}`:undefined}>Frota: {item.fleetMaintenanceDays} dia(s)</small>}{item.maintenanceIsManual&&item.fleetMaintenanceDays!=null?<button className="fleet-maintenance-action" disabled={Boolean(savingId)} onClick={()=>void useAutomatic(item)}>Usar Frota</button>:!item.maintenanceIsManual&&<button className="fleet-maintenance-action" disabled={Boolean(savingId)} onClick={()=>void saveMaintenance(item,true)}>Fixar manualmente</button>}</div></td><td className="right"><strong>{formatMoney(item.amountDue)}</strong><small>{item.payableDays} dia(s) pagos</small></td><td><StatusBadge status={item.employmentStatus==="NAO_LOCALIZADO"?"NÃO LOCALIZADO":item.employmentStatus}/></td></tr>)}
-  </tbody></table>{!rows.length&&<div className="table-empty">{differenceOnly?"Nenhum colaborador com diferença entre Valor base e Valor a receber nos filtros atuais.":"Nenhum fechamento salvo para esta competência. Clique em “Atualizar pelo QuarkRH”."}</div>}</div>;
+      clearDraft(item.id);
+      app.toast("success", "Dias automáticos da Frota selecionados", item.employeeName);
+    } catch (caught) {
+      app.toast("error", "Não foi possível usar os dias da Frota", caught instanceof Error ? caught.message : undefined);
+    } finally {
+      setUsingFleet(false);
+    }
+  }
+
+  return <>
+    <div className="table-scroll">
+      <table className="data-table aggregation-table monthly">
+        <thead><tr><th>Data</th><th>Colaborador</th><th>CPF</th><th className="right">Valor base</th><th className="center">Faltas</th><th className="center">Atestado</th><th className="center">Férias</th><th className="center">Manutenção veículo</th><th className="right">Valor a receber</th><th>Status</th></tr></thead>
+        <tbody>{rows.map(item => <tr className={hasPaymentDifference(item) ? "row-warning" : undefined} key={item.id}>
+          <td>{item.competence.split("-").reverse().join("/")}</td>
+          <td><strong>{item.employeeName}</strong><small>{item.company} · {item.city}</small></td>
+          <td className="mono">{formatCpf(item.cpf, maskCpf)}</td>
+          <td className="right">{formatMoney(item.baseValue)}</td>
+          <td className="center">{item.absenceDays}</td>
+          <td className="center">{item.medicalDays}</td>
+          <td className="center">{item.vacationDays}</td>
+          <td className="center">
+            <div className="fleet-maintenance-cell">
+              <input className="maintenance-days-input" type="number" min={0} max={30} step={1}
+                aria-label={`Manutenção de veículo de ${item.employeeName}`} disabled={editingDisabled}
+                value={drafts[item.id] ?? String(item.maintenanceVehicleDays)}
+                onChange={event => setDrafts(current => ({ ...current, [item.id]: event.target.value }))}
+                onBlur={() => requestAdjustment(item)}
+                onKeyDown={event => {
+                  if (event.key === "Enter") { event.preventDefault(); requestAdjustment(item); }
+                  if (event.key === "Escape") clearDraft(item.id);
+                }} />
+              <div className="fleet-maintenance-details">
+                <div className="fleet-maintenance-source">
+                  <small>{item.maintenanceIsManual ? "Ajuste manual" : item.fleetMaintenanceDays != null ? "Automático · Frota" : "Sem ajuste"}</small>
+                  {item.fleetMaintenanceDays != null && <small title={item.fleetSyncedAt ? `Consulta em ${new Date(item.fleetSyncedAt).toLocaleString("pt-BR")}` : undefined}>Frota: {item.fleetMaintenanceDays} dia(s)</small>}
+                </div>
+                <div className="fleet-maintenance-actions">
+                  {item.maintenanceIsManual && item.fleetMaintenanceDays != null
+                    ? <button type="button" className="fleet-maintenance-action" disabled={editingDisabled} onClick={() => void useAutomatic(item)}>Usar Frota</button>
+                    : !item.maintenanceIsManual && <button type="button" className="fleet-maintenance-action" disabled={editingDisabled} onClick={() => requestAdjustment(item, true)}>Fixar manualmente</button>}
+                  <button type="button" className="fleet-maintenance-action" disabled={editingDisabled}
+                    aria-label={`Histórico de manutenção de ${item.employeeName}`}
+                    onClick={() => { if (!dialog) setDialog({ kind: "history", item }); }}>Histórico</button>
+                </div>
+              </div>
+            </div>
+          </td>
+          <td className="right"><strong>{formatMoney(item.amountDue)}</strong><small>{item.payableDays} dia(s) pagos</small></td>
+          <td><StatusBadge status={item.employmentStatus === "NAO_LOCALIZADO" ? "NÃO LOCALIZADO" : item.employmentStatus} /></td>
+        </tr>)}</tbody>
+      </table>
+      {!rows.length && <div className="table-empty">{differenceOnly ? "Nenhum colaborador com diferença entre Valor base e Valor a receber nos filtros atuais." : "Nenhum fechamento salvo para esta competência. Clique em “Atualizar pelo QuarkRH”."}</div>}
+    </div>
+    {dialog && <AggregationMaintenanceDialog request={dialog} onConfirm={confirmAdjustment} onClose={() => {
+      if (dialog.kind === "confirm") clearDraft(dialog.item.id);
+      setDialog(null);
+    }} />}
+  </>;
 }
