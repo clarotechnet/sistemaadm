@@ -1,4 +1,4 @@
-# RH Control
+# RH TechNET
 
 Sistema administrativo de RH em TypeScript, React 19 e Vinext, com autenticação, banco PostgreSQL e armazenamento privado no Supabase.
 

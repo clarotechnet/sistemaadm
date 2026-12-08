@@ -15,7 +15,7 @@ export async function buildPayrollOvertimeExcel(rows:OvertimeComparisonRow[],com
     row.rawReference,row.origins.join(" | "),row.issues.join(" | "),
   ]);
   const sheet=XLSX.utils.aoa_to_sheet([headers,...values]);
-  workbook.Props={Author:"RH Controle",Title:`Conferência de Horas Extras ${competence}`};
+  workbook.Props={Author:"RH TechNET",Title:`Conferência de Horas Extras ${competence}`};
   sheet["!cols"]=[15,40,40,20,12,20,20,20,24,24,22,28,22,24,70,90].map(wch=>({wch}));
   sheet["!autofilter"]={ref:XLSX.utils.encode_range({s:{r:0,c:0},e:{r:rows.length,c:headers.length-1}})};
   for(let index=0;index<rows.length;index++){

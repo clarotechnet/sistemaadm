@@ -175,7 +175,7 @@ export async function exportAggregationPaymentExcel(rows:AggregationMonthlyRecor
   if(!rows.length)throw new Error("Não há pagamentos para exportar com os filtros atuais.");
   const XLSX=await import("xlsx");
   const workbook=XLSX.utils.book_new();
-  workbook.Props={Author:"RH Controle",Company:"TechNET",Title:"Pagamento de Agregamento "+competence};
+  workbook.Props={Author:"RH TechNET",Company:"TechNET",Title:"Pagamento de Agregamento "+competence};
   const grouped=new Map<string,AggregationMonthlyRecord[]>();
   for(const row of rows){
     const key=row.company.trim()||"SEM EMPRESA";

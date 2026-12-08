@@ -12,7 +12,7 @@ export function BrandLogo({ size = 40, className = "" }: BrandLogoProps) {
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
-      aria-label="RH Controle"
+      aria-label="RH TechNET"
       role="img"
     >
       <rect x="0" y="0" width="64" height="64" rx="12" fill="#E31B23" />

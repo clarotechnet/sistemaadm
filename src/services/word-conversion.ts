@@ -69,7 +69,7 @@ export async function pdfToWord(file:File,mode:PdfWordMode="editable",progress?:
     if(mode==="editable"&&!textPages)throw new Error("Este PDF não possui texto extraível. Selecione ‘Preservar aparência (imagens)’ para converter suas páginas; para texto editável, é necessário OCR.");
     if(mode==="editable")warnings.unshift("O texto é editável. Colunas, tabelas, imagens e posicionamento do PDF não são reconstruídos com fidelidade; revise o Word.");
     else warnings.push("As páginas estão dentro de um arquivo Word como imagens. O texto dessas imagens não é editável.");
-    const document=new word.Document({creator:"RH Controle",title:baseName(file.name),sections});
+    const document=new word.Document({creator:"RH TechNET",title:baseName(file.name),sections});
     progress?.(95,"Gerando arquivo Word...");
     const blob=await word.Packer.toBlob(document);
     progress?.(100,"Word pronto.");
@@ -114,7 +114,7 @@ export async function wordToPdf(file:File,progress?:Progress):Promise<WordPdfCon
   progress?.(50,"Montando texto, tabelas e imagens...");
   const content=htmlModule.default(html.body.innerHTML,{window,tableAutoSize:true,removeExtraBlanks:true,defaultStyles:{p:{margin:[0,0,0,8]},h1:{fontSize:20,bold:true,margin:[0,12,0,8]},h2:{fontSize:16,bold:true,margin:[0,10,0,6]},table:{margin:[0,6,0,10]},td:{margin:[4,3,4,3]},th:{bold:true,fillColor:"#eeeeee",margin:[4,3,4,3]}}});
   const pdfmake=pdfModule.default;pdfmake.addVirtualFileSystem(fontModule.default);
-  const blob=await pdfmake.createPdf({content,pageSize:paper,pageMargins:[40,40,40,40],defaultStyle:{font:"Roboto",fontSize:11,lineHeight:1.15},info:{title:baseName(file.name),author:"RH Controle"}}).getBlob();
+  const blob=await pdfmake.createPdf({content,pageSize:paper,pageMargins:[40,40,40,40],defaultStyle:{font:"Roboto",fontSize:11,lineHeight:1.15},info:{title:baseName(file.name),author:"RH TechNET"}}).getBlob();
   const {PDFDocument}=await import("pdf-lib"),pdf=await PDFDocument.load(await blob.arrayBuffer());
   progress?.(100,"PDF pronto.");
   return{blob,fileName:`${baseName(file.name)}.pdf`,pageCount:pdf.getPageCount(),warnings:[...new Set(warnings)]};

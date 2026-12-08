@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import test from "node:test";
 
-test("defines the protected RH Control entry flow", async () => {
+test("defines the protected RH TechNET entry flow", async () => {
   const [page, login, layout] = await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/ui/LoginScreen.tsx", import.meta.url), "utf8"),
@@ -14,7 +14,7 @@ test("defines the protected RH Control entry flow", async () => {
   assert.match(login, /Acesse sua conta/);
   assert.match(login, /signInWithPassword/);
   assert.match(login, /autenticação protegida pelo Supabase/);
-  assert.match(layout, /RH Control/);
+  assert.match(layout, /RH TechNET/);
   assert.doesNotMatch(page + login + layout, /codex-preview|Your site is taking shape|react-loading-skeleton/);
 });
 
@@ -36,10 +36,15 @@ test("build configuration has a dedicated Hostinger Node target", async () => {
 });
 
 test("publishes product metadata and social preview", async () => {
-  const layout = await readFile(new URL("../app/layout.tsx", import.meta.url), "utf8");
+  const [layout, index] = await Promise.all([
+    readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../index.html", import.meta.url), "utf8"),
+  ]);
   assert.match(layout, /openGraph/);
   assert.match(layout, /summary_large_image/);
   assert.match(layout, /og\.png/);
+  assert.match(index, /<title>RH TechNET<\/title>/);
+  assert.match(index, /property="og:title" content="RH TechNET"/);
   await access(new URL("../public/og.png", import.meta.url));
 });
 

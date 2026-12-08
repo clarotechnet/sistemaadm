@@ -9,7 +9,7 @@ export function validateProductionConfig(env) {
   let url;
   try { url = new URL(rawUrl); } catch { throw new Error("Publicação bloqueada: URL do Supabase ausente ou inválida."); }
   if (url.origin !== `https://${RH_SUPABASE_PROJECT_REF}.supabase.co` || url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
-    throw new Error("Publicação bloqueada: a URL não corresponde ao projeto Supabase do RH Controle.");
+    throw new Error("Publicação bloqueada: a URL não corresponde ao projeto Supabase do RH TechNET.");
   }
   const key = String(env.RH_KEY ?? "").trim();
   if (!/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)) {

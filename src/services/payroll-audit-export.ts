@@ -32,7 +32,7 @@ export async function exportPayrollAudit(rows: AuditRow[], maskCpf: boolean, rev
   if (kind === "xlsx") {
     const XLSX = await import("xlsx");
     const workbook = XLSX.utils.book_new();
-    workbook.Props = { Author: "RH Controle", Title: title };
+    workbook.Props = { Author: "RH TechNET", Title: title };
     const sheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
     sheet["!cols"] = headers.map((_, index) => ({ wch: index === 18 ? 85 : [0, 12, 13].includes(index) ? 45 : 22 }));
     sheet["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: data.length, c: headers.length - 1 } }) };

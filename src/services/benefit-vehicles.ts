@@ -80,7 +80,7 @@ export async function exportBenefitVehicleExcel(rows:BenefitVehicleRecord[]){
   if(!rows.length)throw new Error("Não há veículos para exportar com os filtros atuais.");
   const XLSX=await import("xlsx");
   const workbook=XLSX.utils.book_new();
-  workbook.Props={Author:"RH Controle",Company:"TechNET",Title:"Relatório de veículos do Agregamento"};
+  workbook.Props={Author:"RH TechNET",Company:"TechNET",Title:"Relatório de veículos do Agregamento"};
   const data=rows.map(row=>[
     row.employeeName,row.cpf.replace(/\D/g,"").padStart(11,"0"),row.company,row.city,Number(row.baseValue.toFixed(2)),
     row.plate,row.vehicleYear??"",row.vehicleModel,

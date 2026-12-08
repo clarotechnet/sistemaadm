@@ -29,7 +29,7 @@ export async function createPlanBaseWorkbook(options: PlanBaseExcelOptions): Pro
     return [row.name, formatCpf(row.cpf, maskCpf), row.value, row.plan, row.company, row.city, row.department, invoice, copart, month.split("-").reverse().join("/"), row.notes, row.status, row.effectiveFrom.split("-").reverse().join("/"), row.revision, new Date(row.createdAt).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }), row.createdByName, row.source];
   });
   const workbook = XLSX.utils.book_new();
-  workbook.Props = { Title: `${template ? "Modelo de importação" : "Base para conferência da fatura"} · ${label}`, Author: "RH Controle", Company: "TechNET", Subject: `Competência ${month}` };
+  workbook.Props = { Title: `${template ? "Modelo de importação" : "Base para conferência da fatura"} · ${label}`, Author: "RH TechNET", Company: "TechNET", Subject: `Competência ${month}` };
   const sheet = XLSX.utils.aoa_to_sheet([planBaseExcelHeaders, ...data]);
   sheet["!cols"] = [36, 18, 18, 22, 26, 20, 30, 18, 20, 30, 60, 18, 16, 12, 24, 34, 36].map(wch => ({ wch }));
   sheet["!autofilter"] = { ref: `A1:Q${Math.max(1, data.length + 1)}` };

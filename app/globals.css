@@ -215,14 +215,14 @@ body{font-size:14px}.control-shell{min-height:100vh;display:flex;--sidebar-width
 
 /* Compact sidebar for HD/1366-1600px screens at browser zoom 100%. */
 @media (min-width:901px) and (max-width:1600px){
-  :root{--control-sidebar-width:220px;--control-sidebar-collapsed:64px;--control-logo-size:40px;--control-content-pad:28px}
+  :root{--control-sidebar-width:220px;--control-sidebar-collapsed:64px;--control-logo-size:40px;--control-content-pad:28px;--control-topbar-h:80px}
   .control-sidebar{padding:18px 12px 12px}
   .control-brand{height:52px;min-height:52px;margin-bottom:18px;padding:0 6px;gap:10px}
   .control-brand strong{font-size:16px}.control-brand small{font-size:9px}
   .sidebar-section-label{font-size:9px;padding:0 12px 8px}
   .control-sidebar nav{gap:2px}.control-sidebar nav button,.collapse-button{height:38px;padding:0 10px;gap:10px;font-size:12px}
   .lgpd-box{padding:9px;gap:8px}.lgpd-box strong{font-size:9px}.lgpd-box small{font-size:7px}
-  .control-topbar{height:80px;padding:0 28px}.topbar-title h1{font-size:23px}.topbar-title>div>span{font-size:9px}
+  .control-topbar{height:var(--control-topbar-h);padding:0 28px}.topbar-title h1{font-size:23px}.topbar-title>div>span{font-size:9px}
   .notification-button{width:42px;height:42px}.account-button strong{font-size:12px}.account-button small{font-size:10px}.avatar{width:40px;height:40px}
   .control-content{padding:30px 28px 52px}
   .page-heading{margin-bottom:24px}.page-heading h2{font-size:29px;margin-bottom:8px}.page-heading p{font-size:13px}
@@ -280,7 +280,7 @@ body{font-size:14px}.control-shell{min-height:100vh;display:flex;--sidebar-width
 .result-title>div:last-child{flex-wrap:wrap}
 @media(max-width:620px){.comparison-competence{max-width:none;width:100%}}
 
-/* Tema claro/escuro do RH Controle */
+/* Tema claro/escuro do RH TechNET */
 .theme-toggle-button{width:37px;height:37px;border:1px solid #e5e5e5;background:#fff;color:#444;border-radius:8px;display:grid;place-items:center;transition:.15s}
 .theme-toggle-button:hover{border-color:#c9c9c9;background:#fafafa;color:var(--primary)}
 :root[data-theme="dark"]{color-scheme:dark;--bg:#101214;--card:#181b1f;--border:#30343a;--text:#f1f3f5;--muted:#a0a7ae;--success:#41b77a;--warning:#e1a54a}
@@ -297,8 +297,93 @@ body{font-size:14px}.control-shell{min-height:100vh;display:flex;--sidebar-width
 :root[data-theme="dark"] .users-kpi-card,
 :root[data-theme="dark"] .toast,
 :root[data-theme="dark"] .modal{background:#181b1f;color:var(--text);border-color:var(--border)}
-:root[data-theme="dark"] .control-main,
-:root[data-theme="dark"] .control-content{background:var(--bg)}
+:root[data-theme="dark"] .control-main { background: #000; }
+.control-content { position: relative; }
+.control-brand-layer {
+  --brand-orbit-size: clamp(27.5rem, 56vw, 47.5rem);
+  position: sticky;
+  top: var(--control-topbar-h, 72px);
+  height: 0;
+  pointer-events: none;
+}
+.control-brand-backdrop {
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(var(--brand-orbit-size) * 0.65);
+  overflow: hidden;
+}
+.control-brand-orbits {
+  position: absolute;
+  top: calc(var(--brand-orbit-size) * -0.44);
+  right: 2%;
+  width: var(--brand-orbit-size);
+  aspect-ratio: 1;
+  background: radial-gradient(circle, rgb(227 6 19 / 0.08), transparent 70%);
+}
+:root[data-theme="dark"] .control-brand-orbits {
+  background: radial-gradient(circle, #1e0608 0%, #0c0203 43%, transparent 70%);
+}
+.control-brand-orbit {
+  position: absolute;
+  border-radius: 50%;
+  animation: control-brand-rotate var(--brand-orbit-period, 74s) linear infinite;
+}
+.control-brand-orbit-outer {
+  inset: 0;
+  border: 1px dashed rgb(227 6 19 / 0.23);
+  border-left-color: rgb(227 6 19 / 0.35);
+}
+:root[data-theme="dark"] .control-brand-orbit-outer {
+  border-color: #692127;
+  border-left-color: #9c252d;
+}
+.control-brand-orbit-inner {
+  --brand-orbit-period: 53s;
+  inset: 12%;
+  border: 1px solid rgb(227 6 19 / 0.18);
+  border-top-color: rgb(227 6 19 / 0.32);
+  border-right-color: rgb(227 6 19 / 0.25);
+  animation-direction: reverse;
+}
+:root[data-theme="dark"] .control-brand-orbit-inner {
+  border-color: #49161b;
+  border-top-color: #a02b31;
+  border-right-color: #702028;
+}
+.control-brand-orbit-logo {
+  --brand-orbit-period: 38s;
+  inset: 44.7%;
+  opacity: 0.3;
+}
+:root[data-theme="dark"] .control-brand-orbit-logo { opacity: 0.56; }
+.control-brand-orbit-logo img {
+  position: absolute;
+  inset: 5%;
+  width: 90%;
+  height: 90%;
+}
+.control-brand-orbit-logo::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d66363;
+}
+@keyframes control-brand-rotate { to { transform: rotate(1turn); } }
+@media (max-width: 767px) {
+  .control-brand-layer { --brand-orbit-size: min(22rem, 88vw); }
+  .control-brand-orbits {
+    top: calc(var(--brand-orbit-size) * -0.36);
+    right: calc(var(--brand-orbit-size) * -0.35);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .control-brand-orbit { animation: none; }
+}
 :root[data-theme="dark"] .theme-toggle-button,
 :root[data-theme="dark"] .notification-button,
 :root[data-theme="dark"] .account-button{background:#181b1f;color:#e8eaed;border-color:#343940}
@@ -756,7 +841,7 @@ html[data-theme="dark"] .audit-counts .info strong{color:#9cc9f5}
 html[data-theme="dark"] .audit-notes{background:#271d20;border-color:#74484f}html[data-theme="dark"] .audit-notes .field>span{color:#ffc5c5}html[data-theme="dark"] .audit-review-form textarea{background:#0e1115;color:#f0f3f5;border-color:#bd858e}html[data-theme="dark"] .audit-review-form textarea::placeholder{color:#a9b1bc}html[data-theme="dark"] .audit-review-form textarea:focus-visible{outline-color:#ff8686;border-color:#ff8686;box-shadow:0 0 0 4px #ff868620}
 
 
-/* RH Controle · painel de admissões e desligamentos */
+/* RH TechNET · painel de admissões e desligamentos */
 .employee-movements-panel{overflow:hidden;min-width:0}
 .movement-header-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
 .movement-header-actions .button{white-space:nowrap}

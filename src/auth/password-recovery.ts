@@ -1,7 +1,7 @@
 export const RECOVERY_SESSION_KEY = "rh-control:password-recovery";
 export const RECOVERY_LIFETIME_MS = 20 * 60 * 1000;
 export const RECOVERY_LINK_ERROR = "Este link é inválido, expirou ou já foi utilizado. Solicite outro link e abra-o no mesmo navegador em que fez o pedido.";
-export const RECOVERY_SENT_MESSAGE = "Se este e-mail tiver uma conta no RH Controle, você receberá um link para definir uma nova senha. Confira também a caixa de spam.";
+export const RECOVERY_SENT_MESSAGE = "Se este e-mail tiver uma conta no RH TechNET, você receberá um link para definir uma nova senha. Confira também a caixa de spam.";
 
 export type RecoveryIdentity = { userId: string; expiresAt: number };
 

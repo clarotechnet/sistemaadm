@@ -68,7 +68,7 @@ export function EmployeeMovementsPanel({ employees, loading, onSync, syncing, la
     try{
       const XLSX=await import("xlsx");
       const wb=XLSX.utils.book_new();
-      wb.Props={Author:"RH Controle",Title:"Movimentações de funcionários "+competence};
+      wb.Props={Author:"RH TechNET",Title:"Movimentações de funcionários "+competence};
       const rows=(items:Employee[])=>items.map(e=>[
         e.name,app.settings.maskCpf?formatCpf(e.cpf,true):e.cpf,e.registration||"",employeeUnit(e),e.department,e.jobTitle,
         dateLabel(e.admissionDate).replace("Não informado",""),

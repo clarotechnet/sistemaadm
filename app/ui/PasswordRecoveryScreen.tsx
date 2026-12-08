@@ -91,7 +91,7 @@ export function PasswordRecoveryScreen({ mode }: { mode: "request" | "reset" }) 
     <meta name="robots" content="noindex, nofollow" />
     <a href="/" className="back-link"><ArrowLeft /> Voltar ao login</a>
     <section className="registration-card password-recovery-card" aria-labelledby="recovery-title">
-      <div className="recovery-brand"><img src="/logo-empresa-ui.png" alt="Logo da empresa" /><strong>RH Controle</strong></div>
+      <div className="recovery-brand"><img src="/logo-empresa-ui.png" alt="Logo da empresa" /><strong>RH TechNET</strong></div>
       <span className="auth-form-icon">{mode === "request" ? <Mail /> : <LockKeyhole />}</span>
       <h1 id="recovery-title">{mode === "request" ? "Recuperar senha" : "Definir nova senha"}</h1>
       {checking ? <p role="status">Validando seu link de recuperação...</p> : done ? <div className="recovery-feedback" role="status">
@@ -102,7 +102,7 @@ export function PasswordRecoveryScreen({ mode }: { mode: "request" | "reset" }) 
         <p className="inline-error" role="alert">{RECOVERY_LINK_ERROR}</p>
         <a className="button primary full" href="/recuperar-senha">Solicitar novo link</a>
       </div> : <>
-        <p>{mode === "request" ? "Informe o e-mail usado neste sistema para receber um link de recuperação." : "Escolha uma senha exclusiva para o RH Controle e confirme abaixo."}</p>
+        <p>{mode === "request" ? "Informe o e-mail usado neste sistema para receber um link de recuperação." : "Escolha uma senha exclusiva para o RH TechNET e confirme abaixo."}</p>
         {sent && <div className="recovery-notice" role="status"><CheckCircle2 /><p>{RECOVERY_SENT_MESSAGE}</p></div>}
         <form onSubmit={event => void submit(event)}>
           {mode === "request" ? <label className="field"><span>E-mail da conta</span><input type="email" name="email" autoComplete="email" value={email} onChange={event => { setEmail(event.target.value); setSent(false); }} placeholder="nome@empresa.com.br" required disabled={busy} /></label> : <>

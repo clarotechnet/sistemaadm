@@ -18,7 +18,7 @@ export async function buildRhScheduleWorkbook(rows: readonly ScheduleReportRow[]
   const XLSX = await import("xlsx");
   const workbook = XLSX.utils.book_new();
   const competence = dateLabel(month);
-  workbook.Props = { Author: "RH Controle", Title: `Relatório de Escalas · ${competence}` };
+  workbook.Props = { Author: "RH TechNET", Title: `Relatório de Escalas · ${competence}` };
 
   const summary = rows.map(row => [
     row.name, row.login, scheduleScopeLabel(row.city), scheduleScopeLabel(row.sector), row.days.length,

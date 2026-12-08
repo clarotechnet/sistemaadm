@@ -376,7 +376,7 @@ export function EmployeeDocumentsPage() {
       utils.book_append_sheet(workbook, utils.json_to_sheet(rows), "Documentos");
       utils.book_append_sheet(workbook, utils.json_to_sheet(missing.length ? missing : [{ Situação: "Nenhuma pendência" }]), "Pendências");
       zip.file("Relacao_de_documentos.xlsx", write(workbook, { type: "array", bookType: "xlsx" }));
-      zip.file("LEIA-ME.txt", `Pacote mensal de auditoria RH Controle\r\nCompetência: ${competenceLabel(competence)}\r\nGerado por: ${app.user.name}\r\nGerado em: ${new Date().toLocaleString("pt-BR")}\r\nDocumentos: ${exportDocuments.length}\r\nPendências obrigatórias: ${missing.length}\r\n`);
+      zip.file("LEIA-ME.txt", `Pacote mensal de auditoria RH TechNET\r\nCompetência: ${competenceLabel(competence)}\r\nGerado por: ${app.user.name}\r\nGerado em: ${new Date().toLocaleString("pt-BR")}\r\nDocumentos: ${exportDocuments.length}\r\nPendências obrigatórias: ${missing.length}\r\n`);
 
       for (const [index, document] of exportDocuments.entries()) {
         const employee = employeeById.get(document.employeeId);
