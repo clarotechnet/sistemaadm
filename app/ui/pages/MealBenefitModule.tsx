@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ChevronLeft, ChevronRight, FileDown, FileSpreadsheet, History, RefreshCw, Search, X } from "lucide-react";
-import { applyMealApprenticeRule, applyMealManualDays, canEditMealDays, defaultMealPeriod, mealCalculationNote, mealDailyRate, mealGroupLabels, mealPeriod, mealPeriodForBenefitMonth, mealPlannedDaysLabel, mealPlannedDaysSourceLabel, mealQuarkDetailsPending, mealQuarkLabels, mealQuarkValues, MEAL_QUARK_BATCH_SIZE, normalizeMealText, type MealEvent, type MealRow } from "../../../supabase/functions/_shared/meal-domain";
+import { applyMealApprenticeRule, applyMealManualDays, canEditMealDays, defaultMealPeriod, mealCalculationNote, mealDailyRate, mealGroupLabels, mealPeriod, mealPeriodForBenefitMonth, mealPlannedDaysLabel, mealPlannedDaysSourceLabel, mealQuarkDetailsPending, mealQuarkLabels, mealQuarkValues, mealUnitNeedsRetry, MEAL_QUARK_BATCH_SIZE, normalizeMealText, type MealEvent, type MealRow } from "../../../supabase/functions/_shared/meal-domain";
 import { isMealMonth, type MealRateVersion } from "../../../supabase/functions/_shared/meal-policy";
 import { listMealRates } from "../../../src/services/meal-rates";
 import { consultMealQuarkDetails, currentMealEmployees, listMealEmployeeEvents, listMealRows, listMealRuns, listMealWorkdayOverrides, saveMealWorkdayOverride, syncMealPeriod, type MealRun } from "../../../src/services/benefit-meal";
@@ -10,6 +10,7 @@ import { exportMealReport } from "../../../src/services/benefit-meal-export";
 import { formatCpf } from "../../../src/utils/cpf";
 import { MetricCard, StatusBadge } from "../components/Common";
 import { MultiSelectFilter } from "../components/MultiSelectFilter";
+import { MonthPicker } from "../components/MonthPicker";
 import { useApp } from "../state/AppContext";
 import { MealRatePanel } from "./MealRatePanel";
 import { MealWorkdayEditor } from "./MealWorkdayEditor";
@@ -17,12 +18,6 @@ import "./meal-benefit.css";
 
 const dateLabel = (value: string) => value.split("-").reverse().join("/");
 const monthLabel = (value: string) => value.slice(0, 7).split("-").reverse().join("/");
-const namedMonth = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
-function shiftBenefitMonth(month: string, offset: number) {
-  const date = new Date(`${month}-01T00:00:00Z`);
-  date.setUTCMonth(date.getUTCMonth() + offset);
-  return date.toISOString().slice(0, 7);
-}
 const timeLabel = (value: string | null) => value ? new Date(value).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }) : "Em andamento";
 const runLabel = (run: MealRun) => run.status === "SUCCESS" ? "Consulta concluída" : run.status === "PARTIAL" ? "Consulta parcial" : run.status === "ERROR" ? "Falha na consulta" : "Em andamento";
 const countLabel = (value: number | null) => value === null ? "Não consultado" : String(value);
@@ -42,10 +37,10 @@ function quarkFilterOptions(labels: string[], selected: string[]) {
 export function MealBenefitModule() {
   const app = useApp();
   const initial = useMemo(() => defaultMealPeriod(), []);
-  const benefitMonthId = useId();
   const [start, setStart] = useState(initial.start), [end, setEnd] = useState(initial.end);
   const [tab, setTab] = useState<"period" | "history">("period");
   const [run, setRun] = useState<MealRun | null>(null), [attempt, setAttempt] = useState<MealRun | null>(null);
+  const [lastComplete,setLastComplete]=useState<MealRun|null>(null);
   const [rows, setRows] = useState<MealRow[]>([]), [history, setHistory] = useState<MealRun[]>([]);
   const [workdayOverrides, setWorkdayOverrides] = useState<Map<string, number> | null>(null);
   const [editingDays, setEditingDays] = useState<MealRow | null>(null);
@@ -67,10 +62,6 @@ export function MealBenefitModule() {
   const revision = useRef(0), historyRevision = useRef(0), syncLock = useRef(false);
   const period = useMemo(() => { try { return mealPeriod(start, end); } catch { return null; } }, [start, end]);
   const benefitMonth = period && isMealMonth(period.benefitMonth) ? period.benefitMonth : "";
-  const monthAnchor = benefitMonth || initial.benefitMonth;
-  const previousMonth = shiftBenefitMonth(monthAnchor, -1), nextMonth = shiftBenefitMonth(monthAnchor, 1);
-  const monthOptions = useMemo(() => Array.from({ length: 37 }, (_, index) => shiftBenefitMonth(monthAnchor, 12 - index))
-    .filter(isMealMonth), [monthAnchor]);
   const periodLocked = syncing || !!quarkProgress;
 
   const load = useCallback((preferredId?: string) => {
@@ -81,7 +72,7 @@ export function MealBenefitModule() {
       if (request !== revision.current) return;
       const saved = runs.find(item => item.id === preferredId && ["SUCCESS", "PARTIAL"].includes(item.status)) ?? runs.find(item => ["SUCCESS", "PARTIAL"].includes(item.status));
       const data = saved ? await listMealRows(saved.id) : await currentMealEmployees(period, policy.data);
-      if (request === revision.current) { setRun(saved ?? null); setAttempt(runs[0] ?? null); setRows(data); setPage(1); setRates(policy.data); setRateError(policy.error); setWorkdayOverrides(overrides); setBackendReady(true); }
+      if (request === revision.current) { setRun(saved ?? null); setAttempt(runs[0] ?? null); setLastComplete(runs.find(item=>item.status==="SUCCESS")??null);setRows(data); setPage(1); setRates(policy.data); setRateError(policy.error); setWorkdayOverrides(overrides); setBackendReady(true); }
     }).catch(async caught => {
       if (request === revision.current) {
         setError(caught instanceof Error ? caught.message : "Não foi possível carregar o período.");
@@ -91,7 +82,7 @@ export function MealBenefitModule() {
   }, [period]);
   function prepareLoad(nextStart = start, nextEnd = end) {
     let valid = false; try { mealPeriod(nextStart, nextEnd); valid = true; } catch { /* Validation is displayed beside the period. */ }
-    setLoading(valid); setBackendReady(false); setError(""); setRun(null); setAttempt(null); setRows([]); setDetail(null); setQuarkMessage("");
+    setLoading(valid); setBackendReady(false); setError(""); setRun(null); setAttempt(null); setLastComplete(null); setRows([]); setDetail(null); setQuarkMessage("");
     setWorkdayOverrides(null);
   }
   function selectBenefitMonth(value: string) {
@@ -169,11 +160,11 @@ export function MealBenefitModule() {
     });
   }
 
-  async function sync() {
+  async function sync(retryFrom?:string) {
     if (!period || !backendReady || syncLock.current || quarkRequest.current) return;
     syncLock.current = true; setSyncing(true);
     try {
-      const result = await syncMealPeriod(period, setPhase);
+      const result = await syncMealPeriod(period, setPhase, retryFrom);
       await reload(result.runId);
       app.addAudit({ operation: "Atualizou Vale Alimentação pelo QuarkRH", module: "Benefícios", result: `${dateLabel(period.start)} a ${dateLabel(period.end)}; benefício ${monthLabel(period.benefitMonth)}; ${result.rows} funcionário(s). Valores diários e pendências de cálculo salvos na versão.`, status: "SUCESSO", processedCount: result.rows });
       app.toast("success", "Consulta salva no histórico", "Confira a cobertura e as pendências antes de usar os dados.");
@@ -247,6 +238,8 @@ export function MealBenefitModule() {
     finally { if (request === revision.current) setLoading(false); }
   }
   const viewingDifferentPeriod = Boolean(run && (run.period_start !== start || run.period_end !== end));
+  const pendingUnits=run?.status==="PARTIAL"?run.coverage.filter(unit=>unit.roster_key&&mealUnitNeedsRetry(unit)).length:0;
+  const hasFilters=Boolean(query||company.length||city.length||roles.length||quarkBenefits.length||quarkAbsences.length||status.length!==1||status[0]!=="ATIVO");
   const detailDaily = detail ? mealDailyRate(detail, tab === "period", rates, period?.benefitMonth) : null;
   const detailQuarkRow = detail ? rows.find(row => row.employee_id === detail.employee_id) ?? detail : null;
   const detailQuark = detailQuarkRow ? mealQuarkLabels(detailQuarkRow) : null;
@@ -258,21 +251,9 @@ export function MealBenefitModule() {
     <section className="surface meal-period-panel">
       <div><h3>Vale Alimentação</h3><p>Escolha o mês do benefício para preencher as datas de ocorrências.</p></div>
       <div className="meal-period-fields">
-        <div className="field meal-benefit-month">
-          <label htmlFor={benefitMonthId}>Mês do benefício</label>
-          <div className="meal-month-control">
-            <button type="button" aria-label="Mês anterior do benefício" title="Mês anterior" disabled={periodLocked || !isMealMonth(previousMonth)} onClick={() => selectBenefitMonth(previousMonth)}>
-              <ChevronLeft size={17} aria-hidden="true" />
-            </button>
-            <select id={benefitMonthId} value={benefitMonth} disabled={periodLocked} onChange={event => selectBenefitMonth(event.target.value)}>
-              <option value="" disabled>Selecione o mês</option>
-              {monthOptions.map(month => <option key={month} value={month}>{namedMonth.format(new Date(`${month}-01T00:00:00Z`))}</option>)}
-            </select>
-            <button type="button" aria-label="Próximo mês do benefício" title="Próximo mês" disabled={periodLocked || !isMealMonth(nextMonth)} onClick={() => selectBenefitMonth(nextMonth)}>
-              <ChevronRight size={17} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
+        <MonthPicker className="meal-benefit-month" label="Mês do benefício" value={benefitMonth} fallback={initial.benefitMonth}
+          validate={isMealMonth} disabled={periodLocked} onChange={selectBenefitMonth}
+          navigationLabels={["Mês anterior do benefício", "Próximo mês do benefício"]} />
         <label className="field"><span>Início das ocorrências</span><input type="date" value={start} disabled={periodLocked} onChange={event => { prepareLoad(event.target.value, end); setStart(event.target.value); }} /></label>
         <label className="field"><span>Fim das ocorrências</span><input type="date" value={end} disabled={periodLocked} onChange={event => { prepareLoad(start, event.target.value); setEnd(event.target.value); }} /></label>
         <button type="button" className="button primary" disabled={periodLocked || loading || !period || !backendReady} onClick={() => void sync()}><RefreshCw size={16} className={syncing ? "spin" : ""} />{syncing ? phase : "Atualizar pelo QuarkRH"}</button>
@@ -286,6 +267,18 @@ export function MealBenefitModule() {
     <section className="surface meal-sync-info" role="status">
       {run ? <><strong>{tab === "history" ? "Versão consultada" : "Última consulta salva"}: {timeLabel(run.completed_at)} por {run.triggered_by_name}</strong><p>{dateLabel(run.period_start)} a {dateLabel(run.period_end)} · benefício {monthLabel(run.benefit_month)} · {runLabel(run)} · dados consultados até {dateLabel(run.queried_through)}.</p>{run.warnings.map((warning, index) => <p className="meal-warning" key={index}>{warning}</p>)}{viewingDifferentPeriod && <p className="meal-warning">Esta versão histórica tem período diferente dos campos acima. Alterar os campos ou usar a aba Apuração carrega a consulta mais recente.</p>}</> : <><strong>{loading ? "Carregando período..." : "Prévia do cadastro, ainda sem consulta salva para este período"}</strong><p>Faltas e atestados só recebem números após a consulta. Valores ausentes não são considerados zero.</p></>}
       {attempt?.status === "ERROR" && attempt.id !== run?.id && <p className="meal-warning">A tentativa mais recente falhou. A última versão disponível foi preservada.</p>}
+      {tab==="period"&&lastComplete&&lastComplete.id!==run?.id&&<p>Última consulta completa em {timeLabel(lastComplete.completed_at)}.</p>}
+      {tab==="period"&&run&&pendingUnits>0&&<div className="meal-retry">
+        <button className="button secondary" disabled={periodLocked||loading||!backendReady} onClick={()=>void sync(run.id)}><RefreshCw size={16}/> Tentar unidades pendentes ({pendingUnits})</button>
+        <span>Retoma a consulta até {dateLabel(run.queried_through)}.</span>
+      </div>}
+      {run?.coverage.some(unit=>unit.roster_key)&&<details className="aggregation-source-details">
+        <summary>Consultas por unidade</summary>
+        <ul>{run.coverage.map(unit=><li key={unit.unit_id}><strong>Unidade {unit.unit_id}</strong>
+          <p>Faltas · {unit.absence_ok?(unit.absence_at?timeLabel(unit.absence_at):"Consultado"):"Pendente"}
+            {" · "}Atestados · {unit.medical_ok?(unit.medical_at?timeLabel(unit.medical_at):"Consultado"):"Pendente"}</p>
+        </li>)}</ul>
+      </details>}
       {tab === "period" && run && <button className="button secondary" disabled={loading || syncing || !!quarkProgress} onClick={() => void reload()}>Recarregar versão mais recente</button>}
     </section>
     {showsCurrentRates && <div className="surface meal-rate-reference" role="note"><strong>Diárias atuais como referência</strong><p>Esta consulta foi salva antes das novas regras. A diária já aparece pela cidade, setor e cargo, identificada como <b>Regra atual</b>. Dias e totais salvos continuam preservados. Use <b>Atualizar pelo QuarkRH</b> para salvar uma nova versão com as regras atuais.</p></div>}
@@ -316,6 +309,7 @@ export function MealBenefitModule() {
         </div>
         <div className="meal-export-actions">
           {tab === "period" && <button className="button secondary meal-detail-action" disabled={!run || !detailPending || loading || syncing || !!quarkProgress} onClick={() => void consultDetails(filtered)}><RefreshCw size={16} /> Consultar benefício e afastamento</button>}
+          {hasFilters&&<button className="button secondary" onClick={()=>{setQuery("");setCompany([]);setCity([]);setStatus(["ATIVO"]);setRoles([]);setQuarkBenefits([]);setQuarkAbsences([]);resetPage();}}>Limpar filtros</button>}
           <button className="button secondary" disabled={!run || !filtered.length || exporting || loading || !!quarkProgress} onClick={() => void exportReport("pdf")}><FileDown size={16} /> Exportar PDF</button>
           <button className="button secondary" disabled={!run || !filtered.length || exporting || loading || !!quarkProgress} onClick={() => void exportReport("xlsx")}><FileSpreadsheet size={16} /> Exportar Excel (.xlsx)</button>
         </div>

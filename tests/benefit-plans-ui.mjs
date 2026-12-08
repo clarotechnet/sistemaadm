@@ -52,9 +52,54 @@ async function createFixture(viewport, hasPayroll = true, baseMode = "normal", o
     else if (table === "profiles") body = actorProfile;
     else if (table === "system_settings") body = { mask_cpf: false, file_retention: "NONE", financial_tolerance: 0.01 };
     else if (table === "employees") body = options.employees ?? [];
-    else if (table === "benefit_plan_base_versions") {
+    else if (options.operations && table === "get_aggregation_overview") {
+      const official=options.operations.closings.find(item=>!item.reopened_at);
+      body={rows:1,differences:1,approvedRevision:official?.revision??null};
+    }
+    else if (options.operations && table === "get_benefit_aggregation_draft") body={rows:[options.operations.row],signature:"fixture-draft"};
+    else if (options.operations && table === "rh_schedule_snapshots") {
+      body=url.searchParams.get("schedule_month")==="eq.2026-10-01"?[options.operations.schedule]:[];
+    }
+    else if (options.operations && table === "rh_schedule_employee_links") body=options.operations.links;
+    else if (options.operations && table === "save_rh_schedule_employee_link") {
+      const args=request.postDataJSON();
+      assert.equal(args.p_revision,1);
+      options.operations.links=[{schedule_login:args.p_login,employee_id:args.p_employee}];
+      body=null;
+    }
+    else if (options.operations && table === "benefit_adjustments_feed") body=[{
+      id:"audit-1",competence:"2026-10-01",kind:"MEAL_DAYS",subject:"Dias previstos manuais",employee_name:"Pessoa de Teste",
+      previous_value:20,new_value:22,actor_name:actorProfile.full_name,changed_at:"2026-10-15T14:00:00Z",
+    }];
+    else if (options.operations && table === "benefit_aggregation_closings") {
+      const id=url.searchParams.get("id");
+      body=id?options.operations.closings.find(item=>"eq."+item.id===id):options.operations.closings;
+    }
+    else if (options.operations && table === "change_benefit_aggregation_closing") {
+      const args=request.postDataJSON();
+      options.operations.writes.push(args);
+      if(args.p_reopen_id){
+        const prior=options.operations.closings.find(item=>item.id===args.p_reopen_id);
+        prior.reopened_at="2026-10-15T14:00:00Z";
+        prior.reopened_by_name=actorProfile.full_name;
+        body=prior.id;
+      }else{
+        const id=crypto.randomUUID();
+        options.operations.closings.unshift({
+          id,revision:options.operations.closings.length+1,row_count:1,
+          approved_at:"2026-10-15T13:00:00Z",approved_by_name:actorProfile.full_name,reopened_at:null,
+          snapshot_rows:[{...options.operations.row}],sources:{payroll_sources:[{file_name:"folha-teste-outubro.xlsx"}]},
+        });
+        body=id;
+      }
+    }
+    else if (table === "benefit_plan_base_versions" || table === "list_benefit_plan_candidates") {
       if(baseMode==="error"){await route.fulfill({status:403,contentType:"application/json",body:JSON.stringify({code:"42501",message:"Acesso à base negado"})});return;}
-      body = baseMode==="empty"?[]:base.filter(row=>"eq."+row.kind===url.searchParams.get("kind"));
+      const args=table==="list_benefit_plan_candidates"?request.postDataJSON():null;
+      const cpf=url.searchParams.get("cpf");
+      body=baseMode==="empty"?[]:base.filter(row=>(args?row.kind===args.p_kind:"eq."+row.kind===url.searchParams.get("kind"))
+        &&(!cpf||"eq."+row.cpf===cpf)
+        &&(!args?.p_month||row.effective_from<=args.p_month||row.metadata?.coparticipationMonth===args.p_month.slice(0,7)));
     }
     else if (table === "save_benefit_plan_base") {
       const args=request.postDataJSON();baseSaves.push(args);
@@ -101,6 +146,16 @@ async function selectBaseFilter(page, label, values) {
   await popup.getByRole("button",{name:"Concluir",exact:true}).click();
 }
 
+async function selectPlanPeriod(page, month) {
+  await page.getByLabel("Vigência do plano",{exact:true}).selectOption(month);
+  await page.locator('.plan-base-table[aria-busy="false"]').waitFor();
+}
+
+async function showPlanHistory(page, enabled) {
+  await page.getByLabel("Mostrar histórico de versões").setChecked(enabled);
+  await page.locator('.plan-base-table[aria-busy="false"]').waitFor();
+}
+
 try {
   const { context, page } = await createFixture({ width: 1366, height: 768 });
   const modules = page.locator(".benefit-module-tabs");
@@ -109,7 +164,7 @@ try {
   await page.locator(".benefit-inner-tabs").getByRole("button", { name: "Conferência mensal", exact: true }).click();
   await page.getByRole("heading", { name: "Resultado · Plano de Saúde", exact: true }).waitFor();
   const competence = page.locator(".page-heading select");
-  assert.equal(await competence.inputValue(), "10/2026");
+  assert.equal(await competence.inputValue(), "2026-10");
   const live=page.locator(".plan-live-result");
   assert.equal(await live.getByRole("columnheader", { name: "Saúde Folha", exact: true }).count(), 1);
   assert.equal(await page.locator(".plan-monthly-comparison input[type=file]").count(),0);
@@ -137,11 +192,11 @@ try {
   await modules.getByRole("button", { name: /Plano de Saúde/ }).click();
   await page.locator(".benefit-inner-tabs").getByRole("button", { name: "Conferência mensal", exact: true }).click();
   await page.getByRole("heading", { name: "Resultado · Plano de Saúde", exact: true }).waitFor();
-  await competence.selectOption("09/2026");
+  await competence.selectOption("2026-09");
   await page.getByRole("heading", { name: "Resultado · Plano de Saúde", exact: true }).waitFor();
   assert.match(await live.locator("tbody").textContent(),/100,00.*100,00.*OK/);
   assert.equal(await page.locator(".plan-saved-result").count(),0);
-  await competence.selectOption("08/2026");
+  await competence.selectOption("2026-08");
   await page.getByRole("heading", { name: "Resultado · Plano de Saúde", exact: true }).waitFor();
   assert.match(await live.locator("tbody").textContent(),/110,00.*100,00.*DIVERGENTE/);
   assert.match(await page.locator(".plan-base-comparison").textContent(),/mesmo que a data da base seja diferente da folha/);
@@ -151,7 +206,7 @@ try {
   assert.match(await live.locator("tbody").textContent(),/20,00.*20,00.*OK/);
   await modules.getByRole("button",{name:/Plano de Saúde/}).click();
   await page.locator(".benefit-inner-tabs").getByRole("button",{name:"Conferência mensal",exact:true}).click();
-  await competence.selectOption("10/2026");
+  await competence.selectOption("2026-10");
   await page.getByRole("heading", { name: "Resultado · Plano de Saúde", exact: true }).waitFor();
   await page.locator(".plan-saved-result summary").click();
   assert.match(await page.locator(".plan-saved-result tbody").textContent(),/90,00/);
@@ -205,7 +260,7 @@ try {
   await colleague.page.getByLabel("Pesquisar conferência por nome ou CPF").fill("Funcionário");
   await registry.page.locator(".benefit-module-tabs").getByRole("button",{name:/Plano de Saúde/}).click();
   await registry.page.getByRole("heading",{name:"Base de dados · Plano de Saúde",exact:true}).waitFor();
-  await registry.page.locator(".plan-base-toolbar input[type=month]").fill("2026-10");
+  await selectPlanPeriod(registry.page,"2026-10");
   await registry.page.getByRole("button",{name:"Editar Funcionário Fictício",exact:true}).click();
   const editor=registry.page.getByRole("dialog",{name:"Cadastro do plano",exact:true});
   await editor.getByLabel("Desconto mensal (R$)",{exact:true}).fill("130,00");
@@ -223,7 +278,7 @@ try {
   assert.equal(await colleague.page.getByLabel("Pesquisar conferência por nome ou CPF").inputValue(),"Funcionário","Background refresh must preserve work in the current screen");
   assert.equal(comparisonSaves.length,0,"Another user sees the updated base without anyone saving a comparison");
   await colleague.page.locator(".control-sidebar nav").getByRole("button",{name:"Dashboard",exact:true}).click();
-  assert.match((await colleague.page.locator(".comparison-overview").textContent()).replace(/\u00a0/g," "),/diferença -R\$\s*20,00/);
+  assert.match((await colleague.page.locator(".dashboard-review").textContent()).replace(/\u00a0/g," "),/diferença -R\$\s*20,00/);
   await colleague.context.close();
   await registry.page.locator(".benefit-inner-tabs").getByRole("button",{name:"Conferência mensal",exact:true}).click();
   await registry.page.getByRole("heading",{name:"Resultado · Plano de Saúde",exact:true}).waitFor();
@@ -245,26 +300,26 @@ try {
   await editor.getByLabel("Válido a partir de",{exact:true}).fill("2026-11");
   await editor.getByRole("button",{name:"Salvar cadastro",exact:true}).click();
   await editor.waitFor({state:"hidden"});
-  await registry.page.locator(".plan-base-toolbar input[type=month]").fill("2026-09");
+  await selectPlanPeriod(registry.page,"2026-09");
   assert.match(await registry.page.locator(".plan-base-table tbody").textContent(),/100,00/);
-  await registry.page.locator(".plan-base-toolbar input[type=month]").fill("2026-11");
+  await selectPlanPeriod(registry.page,"2026-11");
   assert.match(await registry.page.locator(".plan-base-table tbody").textContent(),/INATIVO/);
-  await registry.page.getByLabel("Mostrar histórico de versões").check();
+  await showPlanHistory(registry.page,true);
   assert.equal(await registry.page.locator(".plan-base-table tbody tr").count(),3);
-  await registry.page.getByLabel("Mostrar histórico de versões").uncheck();
+  await showPlanHistory(registry.page,false);
   await registry.page.getByRole("button",{name:"Excluir Funcionário Fictício da base",exact:true}).click();
   await registry.page.getByRole("dialog").getByRole("button",{name:"Excluir da base",exact:true}).click();
   await registry.page.getByText("Cadastro excluído da base",{exact:true}).waitFor();
-  await registry.page.locator(".plan-base-toolbar input[type=month]").fill("2026-09");
+  await selectPlanPeriod(registry.page,"2026-09");
   assert.match(await registry.page.locator(".plan-base-table tbody").textContent(),/100,00/);
-  await registry.page.getByLabel("Mostrar histórico de versões").check();
+  await showPlanHistory(registry.page,true);
   assert.equal(await registry.page.locator(".plan-base-table tbody tr").count(),4);
   assert.match(await registry.page.locator(".plan-base-table tbody").textContent(),/EXCLUIDO/);
   await registry.page.locator(".benefit-module-tabs").getByRole("button",{name:/Agregamento/}).click();
   await registry.page.locator(".benefit-inner-tabs").getByRole("button",{name:"Agregamentos mensal",exact:true}).click();
-  await registry.page.locator('input[type="month"]').fill("2026-10");
-  await registry.page.getByText(/Última atualização pelo QuarkRH:/).waitFor();
-  const quarkNotice=registry.page.locator(".benefit-sync-notice").filter({hasText:"Última atualização pelo QuarkRH"});
+  await registry.page.getByLabel("Competência do Agregamento", {exact:true}).selectOption("2026-10");
+  await registry.page.getByText(/Última consulta salva pelo QuarkRH/).waitFor();
+  const quarkNotice=registry.page.locator(".benefit-sync-notice").filter({hasText:"Última consulta salva pelo QuarkRH"});
   assert.match(await quarkNotice.textContent(),/15\/10\/2026/);
   assert.match(await quarkNotice.textContent(),/falhou/);
   await registry.context.close();
@@ -287,7 +342,7 @@ try {
   const locationPage = locationFixture.page;
   const savesBeforeLocationFilter = baseSaves.length;
   await locationPage.locator(".benefit-module-tabs").getByRole("button",{name:/Plano de Saúde/}).click();
-  await locationPage.getByLabel("Vigência em exibição").fill("2026-11");
+  await selectPlanPeriod(locationPage,"2026-11");
   const locationRows = locationPage.locator(".plan-base-table tbody tr");
   await locationRows.filter({hasText:"Pessoa de Fortaleza"}).getByText("Fortaleza",{exact:true}).waitFor();
   assert.match(await locationRows.filter({hasText:"Pessoa de Fortaleza"}).locator('[data-label="Empresa / cidade"]').textContent(),/RDT\s*Fortaleza/);
@@ -314,7 +369,7 @@ try {
   for(const kind of ["health","dental"]){
     const imported=await createFixture({width:1366,height:900}),p=imported.page;
     await p.locator(".benefit-module-tabs").getByRole("button",{name:kind==="health"?/Plano de Saúde/:/Plano Odontológico/}).click();
-    await p.locator(".plan-base-toolbar input[type=month]").fill("2026-10");
+    await selectPlanPeriod(p,"2026-10");
     const file=await planWorkbook(p,["NOME","CPF","DESC FOLHA","PLANO","EMPRESA","CIDADE","SETOR","FATURA","OBS","COPARTICIPACAO","COMPETENCIA COPARTICIPACAO"],[
       ["Funcionário Fictício","52998224725",100,"Unimed","VNA","Natal","Técnica","124,50","Conferido pelo RH",12.5,"10/2026"],
       ["Pessoa de Recife","11144477735",20,"HV","DMV","Recife","RH",0,"",0,"10/2026"],
@@ -346,7 +401,7 @@ try {
     assert.match(await first.locator('[data-label="Coparticipação"]').textContent(),/34,90/);
     assert.match(await first.locator('[data-label="Desconto previsto"]').textContent(),/100,00/);
     assert.equal(await rows.count(),3,"Monthly detail must not replace or duplicate registrations");
-    await p.locator(".plan-base-toolbar input[type=month]").fill("2026-11");
+    await selectPlanPeriod(p,"2026-11");
     assert.match(await first.locator('[data-label="Coparticipação"]').textContent(),/^—/);
     const financialRow=imported.base.find(row=>row.kind===kind&&row.cpf==="52998224725"&&!row.metadata.coparticipationOnly);
     imported.base.push({...financialRow,id:`future-${kind}`,discount_value:160,effective_from:"2026-12-01",revision:imported.base.filter(row=>row.kind===kind&&row.cpf==="52998224725").length+1,metadata:{invoice:124.5}});
@@ -357,7 +412,7 @@ try {
     assert.equal(baseSaves.at(-1).p_records[0].value,160,"Read the current tariff before saving detail from an older displayed month");
     assert.equal(baseSaves.at(-1).p_effective_from,"2026-12-01","Keep the registration effective date for compatibility with older clients");
     assert.match(await first.locator('[data-label="Coparticipação"]').textContent(),/15,40/);
-    await p.locator(".plan-base-toolbar input[type=month]").fill("2026-10");
+    await selectPlanPeriod(p,"2026-10");
     assert.match(await first.locator('[data-label="Coparticipação"]').textContent(),/34,90/);
     await p.getByRole("button",{name:"Editar Funcionário Fictício",exact:true}).click();
     const fullCopartForm=p.getByRole("dialog",{name:"Cadastro do plano",exact:true});
@@ -373,10 +428,10 @@ try {
     assert.match(await currentResult.locator("td").nth(3).textContent(),/160,00/,"Monthly detail does not replace the latest tariff or get added to DESC FOLHA");
     await p.locator(".benefit-inner-tabs").getByRole("button",{name:"Base de dados",exact:true}).click();
     await selectBaseFilter(p,"Cidade",["Natal"]);assert.equal(await rows.count(),2);
-    await p.locator(".plan-base-toolbar input[type=month]").fill("2026-08");
+    await selectPlanPeriod(p,"2026-08");
     assert.equal(await rows.count(),0);
     assert.equal(await p.locator(".plan-base-filters").getByRole("button",{name:"Cidade",exact:true}).textContent(),"Natal","A selected city stays visible when the displayed month has no entries");
-    await p.locator(".plan-base-toolbar input[type=month]").fill("2026-10");
+    await selectPlanPeriod(p,"2026-10");
     await selectBaseFilter(p,"Setor",["RH"]);assert.equal(await rows.count(),1);
     assert.match(await rows.textContent(),/Pessoa de Natal/);
     await selectBaseFilter(p,"Plano",["HAPVIDA"]);assert.equal(await rows.count(),0);
@@ -400,9 +455,9 @@ try {
     const model=XLSX.read(await readFile(await modelDownload.path()),{type:"buffer"});
     assert.equal(model.Sheets.Base.A2,undefined);assert.equal(model.Sheets.Base.I1.v,"COPARTICIPACAO");
     assert.ok(model.SheetNames.includes("Como importar"));
-    await p.getByLabel("Mostrar histórico de versões").check();
+    await showPlanHistory(p,true);
     assert.equal(await p.getByRole("button",{name:"Exportar base para fatura (.xlsx)",exact:true}).isDisabled(),true);
-    await p.getByLabel("Mostrar histórico de versões").uncheck();
+    await showPlanHistory(p,false);
     await p.getByRole("button",{name:"Limpar filtros",exact:true}).click();
     await p.getByLabel("Pesquisar cadastro do plano",{exact:true}).fill("Conferido pelo RH");assert.equal(await rows.count(),1);
     await p.getByRole("button",{name:"Limpar filtros",exact:true}).click();
@@ -442,7 +497,7 @@ try {
   for(const [kind,file,expected] of [["health",process.env.BENEFIT_HEALTH_FILE,127],["dental",process.env.BENEFIT_DENTAL_FILE,209]])if(file){
     const imported=await createFixture({width:1366,height:768});
     await imported.page.locator(".benefit-module-tabs").getByRole("button",{name:kind==="health"?/Plano de Saúde/:/Plano Odontológico/}).click();
-    await imported.page.locator(".plan-base-toolbar input[type=month]").fill("2026-09");
+    await selectPlanPeriod(imported.page,"2026-09");
     await imported.page.locator(".plan-base-actions input[type=file]").setInputFiles(file);
     await imported.page.getByRole("button",{name:"Confirmar importação",exact:true}).click();
     await imported.page.getByText("Base importada",{exact:true}).waitFor();
@@ -451,9 +506,105 @@ try {
     if(kind==="dental"){assert.equal(pending[0].value,null);assert.deepEqual(pending[0].metadata.sourceConflicts.map(row=>row.value),[13.86,55.44]);}
     await imported.context.close();
   }
+  const operations={
+    row:{id:"row-test",competence:"2026-10-01",aggregation_id:"base-test",employee_id:"employee-test",cpf:"52998224725",
+      employee_name:"Pessoa de Teste",company:"VNA",city:"NATAL",base_value:1000,employment_status:"ATIVO",
+      admission_date:null,termination_date:null,absence_days:0,medical_days:0,vacation_days:0,maintenance_vehicle_days:5,
+      employment_days:30,payable_days:25,amount_due:833.35,calculation_note:"",synced_at:"2026-10-15T12:30:00Z",
+      maintenance_is_manual:true,fleet_maintenance_days:2,fleet_synced_at:"2026-10-15T12:30:00Z"},
+    closings:[],writes:[],links:[],
+    schedule:{schedule_month:"2026-10-01",revision:1,synced_at:"2026-10-15T12:30:00Z",schedules:[{
+      city:"natal",sector:"vt",dates:["2026-10-01"],people:[{
+        name:"Nome na escala",login:"Z123",jobTitle:"Técnico",fixedRest:"",assignments:{"2026-10-01":"M. 1"},
+      }],
+    }]},
+  };
+  const employeeId="10000000-0000-4000-8000-000000000003";
+  const closingFixture=await createFixture({width:1366,height:900},true,"normal",{
+    operations,employees:[{id:employeeId,full_name:"Pessoa de Teste",cpf:"52998224725",mapped_city:"Natal",department:"Técnica",status:"ATIVO"}],
+  });
+  const closing=closingFixture.page;
+  await closing.goto(baseUrl+"/");
+  await closing.getByRole("button",{name:"Revisar Agregamento",exact:true}).click();
+  assert.match(closing.url(),/revisar=aggregation&mes=2026-10/);
+  assert.equal(await closing.getByLabel("Competência do Agregamento",{exact:true}).inputValue(),"2026-10");
+  const monthlyTable=closing.getByRole("table",{name:"Apuração mensal do Agregamento"});
+  await monthlyTable.getByText("Pessoa de Teste",{exact:true}).waitFor();
+  assert.equal(await monthlyTable.getByText("Manual",{exact:true}).count(),1);
+  const sidebarToggle=closing.getByRole("button",{name:"Recolher ou expandir menu lateral",exact:true});
+  const monthlyToolbar=closing.locator(".aggregation-toolbar-monthly");
+  for(const width of [1440,1280]){
+    await closing.setViewportSize({width,height:900});
+    for(const sidebar of ["aberto","recolhido"]){
+      const toolbar=await monthlyToolbar.evaluate(node=>{
+        const search=node.querySelector(".search-box").getBoundingClientRect();
+        const actions=node.querySelector(".aggregation-monthly-actions");
+        const controls=[...actions.querySelectorAll(":scope > button, .month-picker-control")].map(item=>item.getBoundingClientRect());
+        return {
+          searchLeft:search.left,searchBottom:search.bottom,
+          actionsLeft:actions.getBoundingClientRect().left,
+          bottoms:controls.map(item=>item.bottom),
+          right:Math.max(...controls.map(item=>item.right)),
+          boundary:node.getBoundingClientRect().right,
+        };
+      });
+      const scope=`${width}px com menu ${sidebar}`;
+      assert.ok(Math.max(...toolbar.bottoms)-Math.min(...toolbar.bottoms)<=2,`Competência e ações na mesma linha em ${scope}`);
+      assert.ok(toolbar.right<=toolbar.boundary+1,`Ações dentro da barra em ${scope}`);
+      if(Math.abs(toolbar.searchBottom-toolbar.bottoms[0])>2){
+        assert.ok(Math.abs(toolbar.actionsLeft-toolbar.searchLeft)<=1,`Segunda linha alinhada à esquerda em ${scope}`);
+      }
+      await sidebarToggle.click();
+    }
+  }
+  for(const view of [{width:1366,height:900},{width:390,height:844}]){
+    await closing.setViewportSize(view);
+    const dimensions=await monthlyTable.evaluate(node=>({
+      table:node.getBoundingClientRect().width,available:node.parentElement.clientWidth,page:document.documentElement.scrollWidth,
+    }));
+    assert.ok(dimensions.table<=dimensions.available+1);
+    assert.ok(dimensions.page<=view.width+1);
+  }
+  await closing.getByRole("button",{name:"Aprovar fechamento",exact:true}).click();
+  await closing.getByRole("dialog").getByRole("button",{name:"Confirmar aprovação",exact:true}).click();
+  await closing.getByRole("heading",{name:"Fechamento aprovado · Versão 1",exact:true}).waitFor();
+  assert.equal(operations.writes[0].p_signature,"fixture-draft");
+  assert.equal(await closing.getByRole("button",{name:"Atualizar pelo QuarkRH",exact:true}).isDisabled(),true);
+  operations.row.amount_due=950;
+  operations.row.maintenance_vehicle_days=1;
+  const downloaded=closing.waitForEvent("download");
+  await closing.getByRole("button",{name:"Baixar Excel aprovado",exact:true}).click();
+  const savedFile=await downloaded;
+  assert.equal(savedFile.suggestedFilename(),"pagamento_agregamento_2026-10_v1.xlsx");
+  const workbook=XLSX.read(await readFile(await savedFile.path()));
+  assert.equal(workbook.Sheets.VNA.B2.v,833.35);
+  await closing.getByRole("button",{name:"Reabrir fechamento",exact:true}).click();
+  await closing.getByRole("dialog").getByRole("button",{name:"Confirmar reabertura",exact:true}).click();
+  await monthlyTable.getByText(/950,00/).waitFor();
+  await closing.getByText("Versões aprovadas",{exact:true}).click();
+  const historyDownload=closing.waitForEvent("download");
+  await closing.getByRole("button",{name:"Baixar versão 1",exact:true}).click();
+  const archived=XLSX.read(await readFile(await (await historyDownload).path()));
+  assert.equal(archived.Sheets.VNA.B2.v,833.35);
+  await closing.setViewportSize({width:1366,height:900});
+  await closing.goto(baseUrl+"/escalas");
+  await closing.getByLabel("Competência da escala",{exact:true}).selectOption("2026-10");
+  await closing.getByRole("button",{name:"Vínculos com o RH",exact:true}).click();
+  const links=closing.getByRole("dialog",{name:"Vínculos com o cadastro do RH",exact:true});
+  await links.getByRole("button",{name:"Vincular",exact:true}).click();
+  await links.getByLabel("Funcionário do RH",{exact:true}).selectOption(employeeId);
+  await links.getByRole("button",{name:"Confirmar vínculo",exact:true}).click();
+  await links.getByRole("cell",{name:"Pessoa de Teste",exact:true}).waitFor();
+  assert.deepEqual(operations.links,[{schedule_login:"Z123",employee_id:employeeId}]);
+  await closing.goto(baseUrl+"/history");
+  await closing.getByRole("button",{name:"Ajustes de benefícios",exact:true}).click();
+  const history=closing.getByRole("region",{name:"Ajustes de benefícios",exact:true});
+  await history.getByRole("cell",{name:"22",exact:true}).waitFor();
+  await history.getByRole("cell",{name:"RH de Teste",exact:true}).waitFor();
+  await closingFixture.context.close();
   assert.deepEqual(errors, []);
   assert.deepEqual(unexpectedHosts, []);
-  console.log("Benefit plans UI passed: monthly coparticipation editing in both dialogs, financial base preservation, filtered invoice exports, import templates, automatic comparisons, registry history and responsive layout.");
+  console.log("Benefits UI passed: plan reconciliation, coparticipation, imports, responsive Agregamento, closing approval, reopening and the archived Excel.");
 } catch(error) {
   for(const context of browser.contexts())for(const page of context.pages())if(!page.isClosed())console.log(JSON.stringify({url:page.url(),dialogs:await page.getByRole("dialog").allTextContents(),labels:await page.locator(".plan-base-editor label").allTextContents(),pageErrors:errors}));
   throw error;

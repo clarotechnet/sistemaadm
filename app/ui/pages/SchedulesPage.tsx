@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CalendarDays, Download, List, RefreshCw } from "lucide-react";
+import { currentMonth, MonthPicker } from "../components/MonthPicker";
+import { CalendarDays, Download, Link2, List, RefreshCw } from "lucide-react";
 import { isScheduleMonth, type RhScheduleSnapshot } from "../../../supabase/functions/_shared/rh-schedules";
 import { buildScheduleReport, scheduleMonthDates, scheduleScopeLabel, type ScheduleReportRow } from "../../../src/modules/schedules/report";
 import { downloadRhScheduleReport } from "../../../src/services/rh-schedule-export";
@@ -9,13 +10,14 @@ import { loadRhScheduleSnapshot, syncRhSchedules } from "../../../src/services/r
 import { EmptyState } from "../components/Common";
 import { ScheduleCalendarDialog } from "./ScheduleCalendarDialog";
 import { ScheduleMap } from "./ScheduleMap";
+import { ScheduleLinksDialog } from "./ScheduleLinksDialog";
+import "./rh-operations.css";
 import "./schedules.css";
 
 type LoadResult = { month: string; snapshot: RhScheduleSnapshot | null; error?: string };
 type Notice = { text: string; tone: "success" | "info" | "error" };
 
 const timeZone = "America/Sao_Paulo";
-const monthNow = () => new Intl.DateTimeFormat("sv-SE", { year: "numeric", month: "2-digit", timeZone }).format(new Date());
 const shortDate = (date: string) => date.slice(5).split("-").reverse().join("/");
 const searchText = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
 const errorMessage = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
@@ -23,7 +25,7 @@ const orderedOptions = (values: string[]) => [...new Set(values)]
   .sort((a, b) => scheduleScopeLabel(a).localeCompare(scheduleScopeLabel(b), "pt-BR"));
 
 export function SchedulesPage() {
-  const [month, setMonth] = useState(monthNow);
+  const [month, setMonth] = useState(currentMonth);
   const [loaded, setLoaded] = useState<LoadResult | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -33,6 +35,7 @@ export function SchedulesPage() {
   const [query, setQuery] = useState("");
   const [day, setDay] = useState("");
   const [showMap, setShowMap] = useState(false);
+  const [linksOpen, setLinksOpen] = useState(false);
   const [calendar, setCalendar] = useState<{ rows: readonly ScheduleReportRow[]; initialIndex: number; month: string } | null>(null);
   const validMonth = isScheduleMonth(month);
   const currentLoad = loaded?.month === month ? loaded : null;
@@ -115,11 +118,9 @@ export function SchedulesPage() {
   }
 
   return <div className="rh-schedule-page">
-    <section className="surface rh-schedule-controls" aria-label="Competência da escala">
+    <section className="surface rh-schedule-controls" aria-label="Consulta de escalas">
       <div className="rh-schedule-toolbar">
-        <label className="field"><span>Competência</span>
-          <input type="month" value={month} disabled={syncing} onChange={event => changeMonth(event.target.value)} />
-        </label>
+        <MonthPicker label="Competência da escala" value={month} disabled={syncing} onChange={changeMonth} validate={isScheduleMonth} />
         <div className="rh-schedule-actions">
           <button type="button" className="button primary" disabled={!validMonth || loading || syncing} onClick={() => void updateSchedules()}>
             <RefreshCw className={syncing ? "spin" : ""} /> {syncing ? "Atualizando…" : "Atualizar"}
@@ -127,6 +128,7 @@ export function SchedulesPage() {
           <button type="button" className="button secondary" disabled={syncing || exporting || !visibleRows.length} onClick={() => void exportReport()}>
             <Download /> {exporting ? "Gerando…" : "Gerar relatório Excel"}
           </button>
+          <button type="button" className="button secondary" disabled={syncing||!snapshot} onClick={()=>setLinksOpen(true)}><Link2/> Vínculos com o RH</button>
         </div>
       </div>
       {snapshot && <p className="rh-schedule-caption">
@@ -136,6 +138,7 @@ export function SchedulesPage() {
       {notice && <p className={`rh-schedule-notice ${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>{notice.text}</p>}
       {currentLoad?.error && !notice && <p className="rh-schedule-notice error" role="alert">{currentLoad.error}</p>}
     </section>
+    {linksOpen&&snapshot&&<ScheduleLinksDialog snapshot={snapshot} onClose={()=>setLinksOpen(false)}/>}
 
     {loading && <p className="rh-schedule-caption" role="status">Carregando a escala salva no RH…</p>}
     {!snapshot && currentLoad && !currentLoad.error && !notice && <section className="surface">
@@ -171,6 +174,7 @@ export function SchedulesPage() {
           {visibleRows.length} {visibleRows.length === 1 ? "registro" : "registros"} na escala.
           {!showMap && " O Excel inclui o mês inteiro para os colaboradores dos filtros."}
         </p>
+        {(query||city||sector||day&&!showMap)&&<button className="button secondary" onClick={()=>{setQuery("");setCity("");setSector("");setDay("");}}>Limpar filtros</button>}
         <div className="rh-schedule-view-switch" role="group" aria-label="Formato da escala">
           <button type="button" aria-pressed={!showMap} onClick={() => setShowMap(false)}><List size={15} aria-hidden="true" />Resumo</button>
           <button type="button" aria-pressed={showMap} onClick={() => setShowMap(true)}><CalendarDays size={15} aria-hidden="true" />Mapa da escala</button>

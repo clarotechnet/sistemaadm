@@ -12,13 +12,13 @@ import { formatMoney } from "../../../src/utils/money";
 import { ConfirmationModal, EmptyState, MetricCard, StatusBadge } from "../components/Common";
 import { useApp } from "../state/AppContext";
 
-type PlanComparisonProps = {kind:ComparisonKind;onImport?:()=>void;baseVersions?:readonly PlanBaseVersion[];baseLoading?:boolean;baseError?:string};
+type PlanComparisonProps = {kind:ComparisonKind;onImport?:()=>void;baseVersions?:readonly PlanBaseVersion[];baseLoading?:boolean;baseError?:string;initialFilter?: "DIVERGENTES"};
 export function PlanComparison({kind,onImport,...baseProps}:PlanComparisonProps) {
   const {activePayroll}=useApp();
   return <PlanComparisonContent key={`${kind}:${activePayroll?.id??"no-payroll"}`} kind={kind} onImport={onImport} {...baseProps}/>;
 }
 
-function PlanComparisonContent({kind,onImport,baseVersions,baseLoading,baseError}:PlanComparisonProps) {
+function PlanComparisonContent({kind,onImport,baseVersions,baseLoading,baseError,initialFilter}:PlanComparisonProps) {
   const app=useApp();
   const savedState=kind==="health"?app.savedHealth:app.savedDental;
   const setState=kind==="health"?app.setSavedHealth:app.setSavedDental;
@@ -26,7 +26,7 @@ function PlanComparisonContent({kind,onImport,baseVersions,baseLoading,baseError
   const valueLabel=kind==="health"?"Saúde Folha":"Odonto Folha";
   const [toleranceDraft,setToleranceDraft]=useState<{value:string;defaultValue:number}|null>(null);
   const [busy,setBusy]=useState(false),[removeOpen,setRemoveOpen]=useState(false);
-  const [query,setQuery]=useState(""),[filter,setFilter]=useState("TODOS"),[page,setPage]=useState(1);
+  const [query,setQuery]=useState(""),[filter,setFilter]=useState<string>(initialFilter??"TODOS"),[page,setPage]=useState(1);
   const tolerance=toleranceDraft?.defaultValue===app.settings.financialTolerance?toleranceDraft.value:app.settings.financialTolerance.toFixed(2).replace(".",",");
   const toleranceValue=tolerance.trim()?Number(tolerance.replace(",",".")):NaN;
   const validTolerance=Number.isFinite(toleranceValue)&&toleranceValue>=0;

@@ -760,10 +760,7 @@ body{font-size:14px}.control-shell{min-height:100vh;display:flex;--sidebar-width
 .metric-card-button:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 7px 18px #00000010}
 .metric-card-button.active{border-color:#d81b1b;box-shadow:0 0 0 2px rgba(216,27,27,.10),0 7px 18px #00000010}
 .metric-card-button:disabled{cursor:default;opacity:.82}
-.aggregation-monthly-actions{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
 :root[data-theme="dark"] .metric-card-button.active{border-color:#8a4a4a;box-shadow:0 0 0 2px rgba(255,107,107,.12)}
-@media(max-width:1050px){.aggregation-monthly-actions{width:100%;margin-left:0;justify-content:flex-start}.aggregation-monthly-actions .button{flex:1}}
-@media(max-width:700px){.aggregation-monthly-actions{flex-direction:column;align-items:stretch}.aggregation-monthly-actions .button,.aggregation-monthly-actions .aggregation-competence{width:100%}}
 
 /* Benefícios · Veículos */
 .vehicle-add-card{overflow:hidden}.vehicle-add-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:14px}

@@ -1,0 +1,13 @@
+.rh-operations-dialog { width: min(850px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); }
+.rh-operations-dialog::backdrop { background: #0009; }
+.rh-operations-dialog-body { padding: 14px; }
+.rh-operations-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.rh-operations-filters > .search-box { flex: 1 1 220px; min-width: 0; }
+.rh-link-candidate { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.rh-link-candidate :is(h4,p,.form-actions) { grid-column: 1/-1; margin: 0; }
+.rh-link-candidate .field { min-width: 0; margin: 0; }
+.rh-link-candidate .field > label { color: var(--muted); font-size: 12px; font-weight: 650; }
+.rh-link-candidate .field select { width: 100%; }
+.rh-adjustment-table { min-width: 640px; }
+.rh-adjustment-actions { display: flex; justify-content: end; gap: 8px; padding: 12px; }
+@media (max-width: 600px) { .rh-link-candidate { grid-template-columns: 1fr; } }

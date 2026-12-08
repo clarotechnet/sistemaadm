@@ -45,6 +45,11 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
         assert.equal(url.searchParams.get("schedule_month"), "eq.2026-11-01");
         return Response.json([{ revision: 2, schedules: [{ city: "natal", sector: "desconexao", people: [{ name: scheduled.full_name, assignments }] }] }]);
       }
+      if (url.pathname.endsWith("/rh_schedule_employee_links")) return Response.json([]);
+      if (url.pathname.endsWith("/save_benefit_meal_workday")) {
+        savedOverride = JSON.parse(options.body);
+        return new Response(null, { status: 204 });
+      }
       if (url.pathname.endsWith("/benefit_meal_workday_overrides")) {
         if (method === "POST") { savedOverride = JSON.parse(options.body); return new Response(null, { status: 201 }); }
         return method === "DELETE" ? new Response(null, { status: 204 }) : Response.json([]);
@@ -126,9 +131,9 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
     env.QUARK_AUTH_TOKEN='';
     assert.equal((await request({ action: "save_workdays", month: "2026-11", employeeId: scheduled.id, days: 31 })).status, 400);
     assert.equal((await request({ action: "save_workdays", month: "2026-11", employeeId: scheduled.id, days: 0 })).status, 200);
-    assert.equal(savedOverride.updated_by, actor);
-    assert.equal(savedOverride.benefit_month, "2026-11-01");
-    assert.equal(savedOverride.days, 0);
+    assert.equal(savedOverride.p_actor, actor);
+    assert.equal(savedOverride.p_month, "2026-11-01");
+    assert.equal(savedOverride.p_days, 0);
     assert.equal((await request({ action: "save_workdays", month: "2026-11", employeeId: scheduled.id, days: null })).status, 200);
     assert.equal((await request({action:'save_rates',actor:'spoofed',city:'NATAL',month:'2027-01',changes:[{group:'TECNICO',dailyCents:2700,fixedDays:null,expectedId:rates[0].id}],note:'Reajuste'})).status,200);
     assert.equal(rateChanges.p_actor,actor); assert.equal(rateChanges.p_month,'2027-01-01');

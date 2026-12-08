@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Check, FileSpreadsheet, Trash2, Upload } from "lucide-react";
 import { removePayrollMonth } from "../../../src/services/browser-backend";
 import { ConfirmationModal, EmptyState, MetricCard, StatusBadge } from "../components/Common";
+import { PayrollMonthPicker } from "../components/PayrollMonthPicker";
 import { PayrollImport } from "./PayrollImport";
 import { PayrollSourceList } from "./PayrollSourceList";
 import { useApp } from "../state/AppContext";
@@ -19,7 +20,7 @@ export function PayrollPage({ initialTab }: { initialTab?: Tab } = {}) {
   const formats=new Set((app.activePayroll?.sources?.map(source=>source.fileName)??(app.activePayroll?[app.activePayroll.fileName]:[])).map(name=>/\.pdf$/i.test(name)?"PDF":"XLS"));
   const formatLabel=formats.size>1?"MIX":([...formats][0]??"XLS");
   return <>
-    <div className="page-heading compact"><div><h2>Dados da Folha</h2><p>Importe as folhas das empresas/unidades e confira o consolidado da competência.</p></div><label className="field competence-filter"><span>COMPETÊNCIA EM EXIBIÇÃO</span><select value={app.selectedCompetence??""} disabled={app.payrollLoading||!app.payrollMonths.length} onChange={event=>void app.selectCompetence(event.target.value)}>{!app.payrollMonths.length&&<option value="">Nenhuma competência</option>}{app.payrollMonths.map(month=><option key={month.id} value={month.competence}>{month.competence}</option>)}</select><small>{app.payrollLoading?"Carregando dados...":`${app.payrollMonths.length} competência(s) disponível(is)`}</small></label></div>
+    <div className="page-heading compact"><div><h2>Dados da Folha</h2><p>Importe as folhas das empresas/unidades e confira o consolidado da competência.</p></div><PayrollMonthPicker /></div>
     {app.activePayroll && <div className="payroll-summary"><span className="document-icon">{formatLabel}</span><div><small>FOLHAS DA COMPETÊNCIA</small><strong>{app.activePayroll.sources?.length?`${app.activePayroll.sources.length} folha(s) importada(s)`:app.activePayroll.fileName}</strong><em>{app.activePayroll.records.length} CPFs únicos no consolidado</em></div><div><small>COMPETÊNCIA</small><strong>{app.activePayroll.competence}</strong></div><div><small>IMPORTADA EM</small><strong>{new Date(app.activePayroll.importedAt).toLocaleDateString("pt-BR")}</strong><em>{new Date(app.activePayroll.importedAt).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"})}</em></div><div><small>USUÁRIO</small><strong>{app.activePayroll.importedBy}</strong></div><button className="button secondary" onClick={() => setTab("imports")}><Upload size={15}/> Adicionar folhas</button>{app.user.role==="ADMINISTRADOR"&&<button className="icon-danger" title="Remover todas as folhas desta competência" onClick={() => setRemoveOpen(true)}><Trash2 size={17}/></button>}</div>}
     <div className="tabs">{tabs.map(item => <button className={tab === item.id ? "active" : ""} key={item.id} onClick={() => setTab(item.id)}>{item.label}</button>)}</div>
     {tab === "overview" && <PayrollOverview />}

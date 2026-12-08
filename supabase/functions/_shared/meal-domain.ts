@@ -4,7 +4,13 @@ export { normalizeMealText } from "./meal-policy.ts";
 export type MealPeriod = { start: string; end: string; benefitMonth: string };
 export type MealEmployee = { id: string; full_name: string; cpf: string; department: string; job_title: string; status: string; external_id: string | null; external_unit_id: string | null; external_unit_name: string; mapped_city?: string | null };
 export type MealEvent = { employee_id: string; event_type: "FALTA" | "ATESTADO"; source_id: string; start_date: string; end_date: string; hours: number | null };
-export type MealCoverage = { unit_id: string; absence_ok: boolean; medical_ok: boolean; issues: string[]; employee_issues: Record<string, { absence?: string; medical?: string }> };
+export type MealCoverage = {
+  unit_id: string; absence_ok: boolean; medical_ok: boolean; issues: string[];
+  employee_issues: Record<string, { absence?: string; medical?: string }>;
+  roster_key?: string; absence_at?: string; medical_at?: string;
+};
+export const mealUnitNeedsRetry = (unit: MealCoverage) =>
+  !unit.absence_ok || !unit.medical_ok || Object.values(unit.employee_issues).some(issue => Boolean(issue.absence || issue.medical));
 export type MealRegisteredAbsence = { type: string; start_date: string; end_date: string | null; excused: boolean | null };
 export type MealQuarkDetails = {
   updated_at: string;

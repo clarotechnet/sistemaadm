@@ -3,12 +3,16 @@ import type { ComparisonKind } from "../modules/comparisons/processor";
 import { latestPlanBase, normalizePlanName, parsePlanCoparticipation, planBaseSnapshot, planMonth, validatePlanInput, withPlanCoparticipationMonth, type PlanBaseInput, type PlanBaseVersion } from "../modules/benefits/plan-base";
 
 type Row = { id:string; kind:ComparisonKind; cpf:string; employee_name:string; company:string; city:string; department:string; plan_name:string; discount_value:number|string|null; status:PlanBaseInput["status"]; notes:string; metadata:Record<string,unknown>; effective_from:string; revision:number; source:string; created_at:string; created_by_name:string };
-export async function listPlanBase(kind: ComparisonKind, cpf?: string): Promise<PlanBaseVersion[]> {
+export async function listPlanBase(kind: ComparisonKind, cpf?: string, scope: { month: string | null } | null = null): Promise<PlanBaseVersion[]> {
   const db = createSupabaseBrowserClient(), all: Row[] = [];
   for (let offset = 0; ; offset += 500) {
     let query = db.from("benefit_plan_base_versions").select("*").eq("kind",kind);
     if(cpf) query=query.eq("cpf",cpf);
-    const {data,error} = await query.order("effective_from",{ascending:false}).order("revision",{ascending:false}).order("id").range(offset,offset+499);
+    const source = scope && !cpf ? db.rpc("list_benefit_plan_candidates", {
+      p_kind: kind, p_month: scope.month ? planMonth(scope.month)+"-01" : null,
+    }) : query;
+    const {data,error} = await source.order("effective_from",{ascending:false}).order("revision",{ascending:false}).order("id").range(offset,offset+499);
+    if (scope && error?.code === "PGRST202") return listPlanBase(kind, cpf);
     if(error) throw new Error(error.code === "42P01" || error.code === "PGRST205" ? "A Base de dados dos planos ainda precisa ser instalada no Supabase do RH." : error.message);
     all.push(...(data??[]) as Row[]);
     if((data?.length??0)<500) break;

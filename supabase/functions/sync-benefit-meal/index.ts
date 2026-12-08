@@ -1,10 +1,10 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.114.0";
-import { buildMealRows, maxMealPlannedDays, mealPeriod, mealQuarkDetailsPending, mealToday, MEAL_QUARK_BATCH_SIZE, type MealEmployee, type MealQuarkDetails } from "../_shared/meal-domain.ts";
+import { buildMealRows, maxMealPlannedDays, mealPeriod, mealQuarkDetailsPending, mealToday, MEAL_QUARK_BATCH_SIZE, type MealCoverage, type MealEmployee, type MealEvent, type MealQuarkDetails } from "../_shared/meal-domain.ts";
 import { lookupMealQuarkDetails } from "./details.ts";
 import { createMealRequester, fetchMealUnit } from "./quark.ts";
 import { isMealMonth, type MealRateVersion } from "../_shared/meal-policy.ts";
-import { mealDaysFromSchedules } from "../_shared/meal-schedule-days.ts";
+import { mealDaysFromSchedules, type ScheduleEmployeeLink } from "../_shared/meal-schedule-days.ts";
 import type { RhScheduleSnapshot } from "../_shared/rh-schedules.ts";
 
 const origin = "https://administrativo.clarotechnet.com.br";
@@ -47,13 +47,18 @@ Deno.serve(async (request: Request) => {
       || (days !== null && (typeof days !== "number" || !Number.isInteger(days) || days < 0 || days > maxMealPlannedDays(month)))) {
       return reply(request, { error: "Informe um funcionário, a competência e uma quantidade válida de dias." }, 400);
     }
-    const table = admin.from("benefit_meal_workday_overrides");
     const benefitMonth = month + "-01";
-    const { error } = days === null
-      ? await table.delete().eq("benefit_month", benefitMonth).eq("employee_id", employeeId)
-      : await table.upsert({ benefit_month: benefitMonth, employee_id: employeeId, days, updated_by: user.id, updated_at: new Date().toISOString() },
-        { onConflict: "benefit_month,employee_id" });
-    if (error) return reply(request, { error: missingTable(error.code) ? "Instale os ajustes de dias previstos no Supabase RH." : "Não foi possível salvar os dias previstos." }, 400);
+    let { error } = await admin.rpc("save_benefit_meal_workday", {
+      p_month: benefitMonth, p_employee: employeeId, p_days: days, p_actor: user.id,
+    });
+    if (error?.code === "PGRST202") {
+      const table = admin.from("benefit_meal_workday_overrides");
+      ({ error } = days === null
+        ? await table.delete().eq("benefit_month", benefitMonth).eq("employee_id", employeeId)
+        : await table.upsert({ benefit_month: benefitMonth, employee_id: employeeId, days, updated_by: user.id, updated_at: new Date().toISOString() },
+          { onConflict: "benefit_month,employee_id" }));
+    }
+    if (error) return reply(request, { error: missingTable(error.code) ? "Instale os ajustes de dias previstos no Supabase RH." : error.message }, 400);
     return reply(request, { ok: true });
   }
   if (body.action === "quark_details") {
@@ -130,10 +135,39 @@ Deno.serve(async (request: Request) => {
     period = mealPeriod(String(body.start ?? ""), String(body.end ?? ""));
     if (period.start > mealToday()) throw new Error("O período selecionado ainda não começou.");
   } catch (error) { return reply(request, { error: error instanceof Error ? error.message : "Período inválido." }, 400); }
-  const through = period.end < mealToday() ? period.end : mealToday();
+  const retryFrom = body.retryFrom;
+  if (retryFrom !== undefined && (typeof retryFrom !== "string" || !uuid.test(retryFrom))) {
+    return reply(request, { error: "Selecione uma consulta parcial válida para continuar." }, 400);
+  }
+  let through = period.end < mealToday() ? period.end : mealToday();
   let runId: string | null = null;
   try {
     const benefitMonth = period.benefitMonth + "-01";
+    const priorCoverage = new Map<string, MealCoverage>();
+    const priorEvents = new Map<string, MealEvent[]>();
+    if (retryFrom) {
+      const { data: prior, error } = await admin.from("benefit_meal_runs").select("id,status,queried_through,coverage")
+        .eq("period_start", period.start).eq("period_end", period.end).eq("benefit_month", benefitMonth)
+        .in("status", ["SUCCESS", "PARTIAL"]).order("started_at", { ascending: false }).order("id").limit(1).maybeSingle();
+      if (error) throw error;
+      if (prior?.id !== retryFrom || prior.status !== "PARTIAL") {
+        return reply(request, { error: "A apuração mudou. Recarregue a última consulta antes de tentar novamente." }, 409);
+      }
+      through = prior.queried_through;
+      for (const item of prior.coverage as MealCoverage[]) priorCoverage.set(item.unit_id, item);
+      for (let offset = 0; ; offset += 1000) {
+        const {data, error: eventsError} = await admin.from("benefit_meal_events")
+          .select("snapshot_employee_id,event_type,source_id,start_date,end_date,hours")
+          .eq("run_id", retryFrom).order("id").range(offset, offset + 999);
+        if (eventsError) throw eventsError;
+        for (const {snapshot_employee_id, ...event} of data ?? []) {
+          const list = priorEvents.get(snapshot_employee_id) ?? [];
+          list.push({ ...event, employee_id: snapshot_employee_id });
+          priorEvents.set(snapshot_employee_id, list);
+        }
+        if (!data || data.length < 1000) break;
+      }
+    }
     const [{ data: ratesData, error: ratesError }, { data: savedSchedule, error: scheduleError }, { error: workdayError }] = await Promise.all([
       admin.rpc("get_benefit_meal_rates", { p_month: benefitMonth }),
       admin.from("rh_schedule_snapshots").select("schedules,revision").eq("schedule_month", benefitMonth).maybeSingle(),
@@ -162,13 +196,28 @@ Deno.serve(async (request: Request) => {
       if (offset === 49000) throw new Error("Cadastro excede o limite de 50 mil funcionários.");
     }
     if (!employees.length) throw new Error("Nenhum funcionário cadastrado. Sincronize os funcionários primeiro.");
-    const scheduledDays = schedule ? mealDaysFromSchedules(employees, schedule.schedules, period.benefitMonth) : [];
+    const scheduleLinks: ScheduleEmployeeLink[] = [];
+    if (schedule) for (let offset = 0; ; offset += 1000) {
+      const { data, error } = await admin.from("rh_schedule_employee_links").select("schedule_login,employee_id")
+        .order("schedule_login").range(offset, offset + 999);
+      if (error && !missingTable(error.code)) throw error;
+      scheduleLinks.push(...(data ?? []));
+      if (!data || data.length < 1000) break;
+    }
+    const scheduledDays = schedule ? mealDaysFromSchedules(employees, schedule.schedules, period.benefitMonth, scheduleLinks) : [];
     // Interrupted attempts never block a period permanently or replace old snapshots.
     const { error: cleanupError } = await admin.from("benefit_meal_runs").update({ status: "ERROR", completed_at: new Date().toISOString(), error_message: "Consulta anterior interrompida antes da conclusão." }).eq("status", "RUNNING").lt("started_at", new Date(Date.now() - 10 * 60000).toISOString());
     if (cleanupError) throw cleanupError;
     const { data: run, error: runError } = await admin.from("benefit_meal_runs").insert({ period_start: period.start, period_end: period.end, benefit_month: benefitMonth, queried_through: through, triggered_by: user.id, triggered_by_name: profile.full_name, rate_version_ids: rates.map(rate => rate.id) }).select("id").single();
     if (runError) throw new Error(runError.code === "23505" ? "Já existe uma consulta em andamento para este período. Aguarde." : runError.message);
     runId = run.id;
+    if (retryFrom) {
+      const latest = await admin.from("benefit_meal_runs").select("id")
+        .eq("period_start", period.start).eq("period_end", period.end).eq("benefit_month", benefitMonth)
+        .in("status", ["SUCCESS", "PARTIAL"]).order("started_at", { ascending: false }).order("id").limit(1).maybeSingle();
+      if (latest.error) throw latest.error;
+      if (latest.data?.id !== retryFrom) throw new Error("A apuração mudou. Recarregue a última consulta antes de continuar.");
+    }
     const byUnit = new Map<string, Map<string, string>>();
     for (const employee of employees) if (employee.external_id && employee.external_unit_id) {
       const map = byUnit.get(employee.external_unit_id) ?? new Map<string, string>();
@@ -176,9 +225,13 @@ Deno.serve(async (request: Request) => {
       map.set(employee.external_id, employee.id); byUnit.set(employee.external_unit_id, map);
     }
     const results: Awaited<ReturnType<typeof fetchMealUnit>>[] = [];
-    const deadline = Date.now() + 125000, requester = createMealRequester({ base, token, deadline });
+    const deadline = Date.now() + 105000, requester = createMealRequester({ base, token, deadline });
     for (const [unit, map] of byUnit) {
-      results.push(await fetchMealUnit({ base, token, unit, employees: map, bounds: { start: period.start, end: through }, deadline, requester }));
+      const saved = priorCoverage.get(unit);
+      results.push(await fetchMealUnit({
+        base, token, unit, employees: map, bounds: { start: period.start, end: through }, deadline, requester,
+        prior: saved ? { coverage: saved, events: [...map.values()].flatMap(id => priorEvents.get(id) ?? []) } : undefined,
+      }));
     }
     const events = results.flatMap(result => result.events), coverage = results.map(result => result.coverage);
     const rows = buildMealRows(employees, events, coverage, { start: period.start, end: through }, { periodEnd: period.end, rates, benefitMonth: period.benefitMonth });

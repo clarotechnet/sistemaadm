@@ -1,0 +1,11 @@
+.dashboard-top-actions { display: flex; justify-content: end; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.dashboard-top-actions .month-picker { min-width: min(240px, 100%); margin: 0; }
+.dashboard-review-item { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.dashboard-review-item small, .dashboard-integrations small { display: block; color: var(--muted); line-height: 1.45; }
+.dashboard-integrations { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 12px 16px; font-size: 12px; }
+.dashboard-integrations strong { display: block; margin-bottom: 2px; }
+@media (max-width: 640px) {
+  .dashboard-top-actions { justify-content: start; }
+  .dashboard-review-item { grid-template-columns: 34px minmax(0, 1fr); }
+  .dashboard-review-item .button { grid-column: 2; justify-self: start; }
+}

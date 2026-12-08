@@ -2,6 +2,11 @@ import { isMealDate, mealDays, type MealCoverage, type MealEvent } from "../_sha
 type Obj = Record<string, unknown>;
 const object = (value: unknown): Obj => value && typeof value === "object" && !Array.isArray(value) ? value as Obj : {};
 const text = (value: unknown) => typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+export async function quarkRosterKey(employees: ReadonlyMap<string, string>) {
+  const serialized = JSON.stringify([...employees].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(serialized));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
 export class QuarkHttpError extends Error {
   constructor(readonly status: number, path: string, message?: string) {
     super(message ?? `QuarkRH HTTP ${status} em ${path.split("?")[0]}.`);
@@ -130,10 +135,18 @@ export function extractMealMedical(rows: Obj[], unit: string, employees: Map<str
   }
   return { events, issues };
 }
-export async function fetchMealUnit(options: { base: string; token: string; unit: string; employees: Map<string, string>; bounds: { start: string; end: string }; fetcher?: typeof fetch; deadline?: number; requester?: MealRequester }) {
+export async function fetchMealUnit(options: {
+  base: string; token: string; unit: string; employees: Map<string, string>; bounds: { start: string; end: string };
+  fetcher?: typeof fetch; deadline?: number; requester?: MealRequester;
+  prior?: { coverage: MealCoverage; events: MealEvent[] };
+}) {
   const { unit, employees, bounds } = options;
   const coverage: MealCoverage = { unit_id: unit, absence_ok: false, medical_ok: false, issues: [], employee_issues: {} };
-  const events: MealEvent[] = [];
+  coverage.roster_key = await quarkRosterKey(employees);
+  const prior = options.prior?.coverage.roster_key === coverage.roster_key ? options.prior : undefined;
+  const reuseAbsence = Boolean(prior?.coverage.absence_ok && !Object.values(prior.coverage.employee_issues).some(issue => issue.absence));
+  const reuseMedical = Boolean(prior?.coverage.medical_ok && !Object.values(prior.coverage.employee_issues).some(issue => issue.medical));
+  const events = (prior?.events ?? []).filter(event => event.event_type === "FALTA" ? reuseAbsence : reuseMedical);
   const queued = options.requester ?? createMealRequester(options);
   const request = (path: string) => queued(path, unit);
   const merge = (kind: "absence" | "medical", data: { events: MealEvent[]; issues: Record<string, string> }) => {
@@ -141,7 +154,10 @@ export async function fetchMealUnit(options: { base: string; token: string; unit
     for (const [employee, message] of Object.entries(data.issues)) (coverage.employee_issues[employee] ??= {})[kind] = message;
   };
   const formatted = (value: string) => value.split("-").reverse().join("/");
-  try {
+  if (reuseAbsence) {
+    coverage.absence_ok = true;
+    coverage.absence_at = prior?.coverage.absence_at;
+  } else try {
     // Match the month-based Espelho requests used successfully by Agregamento.
     // Only event dates inside the operator's selected bounds are counted or saved.
     let month = bounds.start.slice(0, 7);
@@ -171,8 +187,12 @@ export async function fetchMealUnit(options: { base: string; token: string; unit
         month = next.slice(0, 7);
     }
     coverage.absence_ok = true;
+    coverage.absence_at = new Date().toISOString();
   } catch (error) { coverage.issues.push(`Faltas: ${error instanceof Error ? error.message : "consulta indisponível"}`); }
-  try {
+  if (reuseMedical) {
+    coverage.medical_ok = true;
+    coverage.medical_at = prior?.coverage.medical_at;
+  } else try {
         let page = 1;
         while (true) {
           const payload = await request(`/v1/saude-ocupacional/atestado-medico?page=${page}&size=100`);
@@ -183,6 +203,7 @@ export async function fetchMealUnit(options: { base: string; token: string; unit
           if (++page > 100) throw new Error("Atestados incompletos: limite de páginas atingido.");
         }
     coverage.medical_ok = true;
+    coverage.medical_at = new Date().toISOString();
   } catch (error) { coverage.issues.push(`Atestados: ${error instanceof Error ? error.message : "consulta indisponível"}`); }
   const unique = new Map(events.map(event => [[event.employee_id, event.event_type, event.source_id, event.start_date, event.end_date].join("|"), event]));
   return { events: [...unique.values()], coverage };

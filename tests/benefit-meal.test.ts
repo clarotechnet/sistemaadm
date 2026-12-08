@@ -26,6 +26,31 @@ test("planned days use the full benefit month and the same M.2 rule as Escalas",
   assert.deepEqual(mealDaysFromSchedules([employee], [schedule, { ...schedule, sector: "instalacao" }], month), []);
   assert.deepEqual(mealDaysFromSchedules([employee], [{ ...schedule, people: [{ ...scheduledPerson, assignments: { ...assignments, [dates[0]]: "" } }] }], month), []);
   assert.deepEqual(mealDaysFromSchedules([employee], [{ ...schedule, people: [{ ...scheduledPerson, assignments: Object.fromEntries(dates.map(day => [day, "FÉRIAS"])) }] }], month), [{ employee_id: employee.id, days: 0 }]);
+  const link = { schedule_login: "01", employee_id: alternate.id };
+  assert.deepEqual(mealDaysFromSchedules([employee, alternate], [schedule], month, [link]), [{ employee_id: alternate.id, days: 19 }]);
+  assert.deepEqual(mealDaysFromSchedules([employee, alternate], [schedule, { ...schedule, city: "fortaleza" }], month, [link]), []);
+});
+
+test("retry reuses successful Quark sources only when the unit roster matches", async () => {
+  const bounds = { start: "2026-10-26", end: "2026-11-25" };
+  const employees = new Map([["person-a", "employee-a"]]);
+  const options = { base: "https://quark.example.invalid", token: "test-only", unit: "unit-a", employees, bounds };
+  const initial = await fetchMealUnit({ ...options, requester: async path => {
+    if (path.includes("atestado-medico")) throw new Error("Consulta indisponível");
+    return [{ colaborador: { id: "person-a" }, tipoDesconto: "FALTA", dia: "2026-11-02", horasAusencia: "08:00" }];
+  } });
+  assert.equal(initial.coverage.absence_ok, true);
+  assert.equal(initial.coverage.medical_ok, false);
+  const consulted: string[] = [];
+  const requester = async (path: string) => { consulted.push(path); return []; };
+  const retried = await fetchMealUnit({ ...options, prior: initial, requester });
+  assert.deepEqual(consulted, ["/v1/saude-ocupacional/atestado-medico?page=1&size=100"]);
+  assert.equal(retried.coverage.absence_at, initial.coverage.absence_at);
+  assert.deepEqual(retried.events, initial.events);
+  consulted.length = 0;
+  const remapped = await fetchMealUnit({ ...options, employees: new Map([["person-a", "employee-b"]]), prior: initial, requester });
+  assert.equal(consulted.length, 3);
+  assert.deepEqual(remapped.events, []);
 });
 
 test("monthly adjustments update the current amounts and restore the saved plan when removed", () => {

@@ -89,7 +89,9 @@ test("health and dental comparisons live in Benefits after meals and reuse the p
   const moduleLabels = [...moduleTabs.matchAll(/<strong>([^<]+)<\/strong><small>/g)].map(match => match[1]);
   assert.deepEqual(moduleLabels, ["Agregamento", "Vale Alimentação", "Plano de Saúde", "Plano Odontológico"]);
   assert.match(benefits, /<PlanBenefitModule key=\{tool\} kind=\{tool\}/);
-  assert.match(benefits, /app\.selectCompetence\(event\.target\.value\)/);
+  const monthPicker=await readFile(new URL("../app/ui/components/PayrollMonthPicker.tsx",import.meta.url),"utf8");
+  assert.match(benefits, /<PayrollMonthPicker/);
+  assert.match(monthPicker, /app\.selectCompetence\(match\.competence\)/);
   assert.match(plan, /app\.savedHealth:app\.savedDental/);
   assert.match(plan, /comparePlanBase\(app\.activePayroll,baseVersions,kind,toleranceValue\)/);
   assert.doesNotMatch(plan, /savePayrollComparison|Atualizar resultado salvo|Salvar conferência/);
@@ -101,12 +103,12 @@ test("health and dental comparisons live in Benefits after meals and reuse the p
   assert.match(plan, /Comparativo anterior \(histórico\)/);
   assert.doesNotMatch(plan, /FileDropzone|parseReference|Iniciar comparativo|Refazer pela base/);
   assert.match(plan, /Dados da Folha → Importações/);
-  assert.match(app, /<BenefitsPage onImport=\{onImport\}/);
+  assert.match(app, /<BenefitsPage[^>]+onImport=\{onImport\}/);
 });
 
 test("shared plan data drives automatic results and dashboard without manually saving comparisons",async()=>{
   const context=await readFile(new URL("../app/ui/state/AppContext.tsx",import.meta.url),"utf8");
-  assert.match(context,/listPlanBase\(kind\)/);
+  assert.match(context,/listPlanBase\(kind,undefined,\{month:null\}\)/);
   assert.match(context,/comparePlanBase\(payroll,versions,kind,tolerance\)/);
   assert.match(context,/const health=useMemo\(\(\)=>automaticPlanState/);
   assert.match(context,/const dental=useMemo\(\(\)=>automaticPlanState/);

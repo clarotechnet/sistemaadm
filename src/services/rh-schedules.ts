@@ -1,5 +1,26 @@
 import { createSupabaseBrowserClient } from "../lib/supabase/client";
 import { isScheduleMonth, type RhScheduleSnapshot, type RhScheduleSyncStatus } from "../../supabase/functions/_shared/rh-schedules";
+import type { ScheduleEmployeeLink } from "../../supabase/functions/_shared/meal-schedule-days";
+
+export async function listScheduleEmployeeLinks(): Promise<ScheduleEmployeeLink[]> {
+  const client = createSupabaseBrowserClient();
+  const result: ScheduleEmployeeLink[] = [];
+  for (let offset = 0; ; offset += 500) {
+    const { data, error } = await client.from("rh_schedule_employee_links")
+      .select("schedule_login,employee_id").order("schedule_login").range(offset, offset+499);
+    if (error?.code === "PGRST205" || error?.code === "42P01") throw new Error("Os vínculos de Escalas aguardam a atualização do banco do RH.");
+    if (error) throw new Error(error.message);
+    result.push(...(data??[]));
+    if (!data || data.length < 500) return result;
+  }
+}
+
+export async function saveScheduleEmployeeLink(snapshot: RhScheduleSnapshot, login: string, employeeId: string|null, previous: string|null) {
+  const { error } = await createSupabaseBrowserClient().rpc("save_rh_schedule_employee_link", {
+    p_month: snapshot.schedule_month, p_revision: snapshot.revision, p_login: login, p_employee: employeeId, p_previous_employee: previous,
+  });
+  if (error) throw new Error(error.message);
+}
 
 export async function loadRhScheduleSnapshot(month: string): Promise<RhScheduleSnapshot | null> {
   if (!isScheduleMonth(month)) throw new Error("Informe uma competência válida.");

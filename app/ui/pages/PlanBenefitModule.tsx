@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { currentMonth, MonthPicker } from "../components/MonthPicker";
 import { Download, History, Pencil, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import type { ComparisonKind } from "../../../src/modules/comparisons/processor";
 import { isPlanCoparticipationOnly, parsePlanBase, parsePlanCoparticipation, parsePlanInvoice, parsePlanValue, planBaseAtMonth, planBaseLocation, planCoparticipationsAtMonth, type PlanBaseInput, type PlanBaseStatus, type PlanBaseVersion } from "../../../src/modules/benefits/plan-base";
-import { savePlanBase, savePlanCoparticipation } from "../../../src/services/benefit-plan-base";
+import { listPlanBase, savePlanBase, savePlanCoparticipation } from "../../../src/services/benefit-plan-base";
 import { exportPlanBaseExcel } from "../../../src/services/benefit-plan-export";
 import { listEmployees } from "../../../src/services/employee-documents";
 import { readExcel } from "../../../src/services/excel";
@@ -18,7 +19,6 @@ import { useApp } from "../state/AppContext";
 import { PlanComparison } from "./PlanComparison";
 import "./plan-benefit.css";
 
-const thisMonth=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;};
 type Draft = Omit<PlanBaseInput,"value"> & {value:string;invoice:string;coparticipation:string;coparticipationMonth:string;effectiveFrom:string};
 type EmployeeLocation = Pick<Employee,"city"|"externalUnitName">;
 const emptyDraft=(month:string):Draft=>({cpf:"",name:"",company:"",city:"",department:"",plan:"",value:"",invoice:"",coparticipation:"",coparticipationMonth:month,status:"ATIVO",notes:"",metadata:{},effectiveFrom:month});
@@ -42,11 +42,18 @@ const filterOptions=(labels:Iterable<string>,missing:string)=>{
   return [...options].map(([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label,"pt-BR"));
 };
 
-export function PlanBenefitModule({kind,onImport}:{kind:ComparisonKind;onImport?:()=>void}) {
+export function PlanBenefitModule({kind,onImport,initialMonthly=false}:{kind:ComparisonKind;onImport?:()=>void;initialMonthly?:boolean}) {
   const app=useApp(),{toast}=app;
-  const [tab,setTab]=useState<"base"|"monthly">("base");
-  const versions=app.planBases[kind]??emptyVersions,error=app.planBaseErrors[kind],loading=app.planBases[kind]===null&&!error;
-  const [month,setMonth]=useState(thisMonth),[query,setQuery]=useState(""),[status,setStatus]=useState("TODOS"),[history,setHistory]=useState(false);
+  const [tab,setTab]=useState<"base"|"monthly">(initialMonthly?"monthly":"base");
+  const [month,setMonth]=useState(currentMonth),[query,setQuery]=useState(""),[status,setStatus]=useState("TODOS"),[history,setHistory]=useState(false);
+  const scopeKey=history?"history":month;
+  const [baseResult,setBaseResult]=useState<{key:string;versions:PlanBaseVersion[];error:string}|null>(null);
+  const [optionVersions,setOptionVersions]=useState<PlanBaseVersion[]>([]);
+  const baseRequest=useRef(0);
+  const versions=baseResult?.key===scopeKey?baseResult.versions:emptyVersions;
+  const error=baseResult?.key===scopeKey?baseResult.error:"";
+  const loading=baseResult?.key!==scopeKey;
+  const latest=app.planBases[kind],latestError=app.planBaseErrors[kind];
   const healthPlan=kind==="health";
   const [companies,setCompanies]=useState<string[]>([]);
   const [cities,setCities]=useState<string[]>([]),[departments,setDepartments]=useState<string[]>([]),[plans,setPlans]=useState<string[]>([]);
@@ -57,10 +64,30 @@ export function PlanBenefitModule({kind,onImport}:{kind:ComparisonKind;onImport?
   const [copartDraft,setCopartDraft]=useState<{row:PlanBaseVersion;month:string;value:string}|null>(null),copartInput=useRef<HTMLInputElement>(null),copartOpen=copartDraft!==null;
   const [target,setTarget]=useState<PlanBaseVersion|null>(null),[preview,setPreview]=useState<{records:PlanBaseInput[];issues:string[];source:string}|null>(null);
   const refreshPlanBase=app.refreshPlanBase;
-  const reload=useCallback(()=>refreshPlanBase(kind),[kind,refreshPlanBase]);
-  useEffect(()=>{const timer=setTimeout(()=>void reload(),0);return()=>clearTimeout(timer);},[reload]);
+  const reload=useCallback(async(afterWrite=false)=>{
+    if(tab==="monthly")return refreshPlanBase(kind,afterWrite);
+    const request=++baseRequest.current;
+    if(afterWrite)void refreshPlanBase(kind,true);
+    try{
+      const data=await listPlanBase(kind,undefined,history?null:{month});
+      if(request===baseRequest.current){
+        setBaseResult({key:scopeKey,versions:data,error:""});
+        if(data.length)setOptionVersions(previous=>{
+          const known=new Map(previous.map(row=>[row.cpf,row]));
+          for(const row of data)if(!known.has(row.cpf))known.set(row.cpf,row);
+          return [...known.values()];
+        });
+      }
+    }catch(caught){
+      if(request===baseRequest.current)setBaseResult({key:scopeKey,versions:[],error:caught instanceof Error?caught.message:"Falha ao carregar a base."});
+    }
+  },[tab,kind,history,month,scopeKey,refreshPlanBase]);
   useEffect(()=>{
-    if(!healthPlan)return;
+    const timer=setTimeout(()=>void reload(),0);
+    return()=>{clearTimeout(timer);baseRequest.current++;};
+  },[reload]);
+  useEffect(()=>{
+    if(!healthPlan||tab!=="base"||employeeLocations)return;
     let active=true;
     void listEmployees().then(employees=>{
       if(!active)return;
@@ -68,12 +95,13 @@ export function PlanBenefitModule({kind,onImport}:{kind:ComparisonKind;onImport?
       setLocationError(false);
     },()=>{if(active)setLocationError(true);});
     return()=>{active=false;};
-  },[healthPlan,locationAttempt]);
+  },[healthPlan,tab,employeeLocations,locationAttempt]);
   useEffect(()=>{if(copartOpen)copartInput.current?.focus();},[copartOpen]);
   const current=useMemo(()=>planBaseAtMonth(versions,month),[versions,month]);
   const coparts=useMemo(()=>new Map(planCoparticipationsAtMonth(versions,month).map(row=>[row.cpf,row.metadata.coparticipation])),[versions,month]);
   const locationsLoading=healthPlan&&employeeLocations===null&&!locationError;
-  const locations=useMemo(()=>new Map(versions.map(row=>[row.id,planBaseLocation(row,healthPlan?employeeLocations?.get(row.cpf):undefined)])),[versions,healthPlan,employeeLocations]);
+  const filterVersions=useMemo(()=>[...versions,...(latest??[]),...optionVersions],[versions,latest,optionVersions]);
+  const locations=useMemo(()=>new Map(filterVersions.map(row=>[row.id,planBaseLocation(row,healthPlan?employeeLocations?.get(row.cpf):undefined)])),[filterVersions,healthPlan,employeeLocations]);
   const locationsForFilters=[...locations.values()];
   const active=current.filter(row=>row.status==="ATIVO"),pending=current.filter(row=>row.status==="PENDENTE");
   const scope=history?versions:current;
@@ -104,7 +132,7 @@ export function PlanBenefitModule({kind,onImport}:{kind:ComparisonKind;onImport?
     try{
       const {row,month:period,value}=copartDraft;
       await savePlanCoparticipation(kind,row.cpf,period,value);
-      await reload();setCopartDraft(null);
+      await reload(true);setCopartDraft(null);
       app.addAudit({operation:"Atualizou coparticipação mensal",module:"Benefícios",result:`${kind} · ${period} · histórico preservado`,status:"SUCESSO"});
       toast("success","Coparticipação salva",`Detalhamento de ${period.split("-").reverse().join("/")} atualizado.`);
     }catch(e){toast("error","Não foi possível salvar a coparticipação",e instanceof Error?e.message:undefined);}finally{setBusy(false);}
@@ -133,7 +161,7 @@ export function PlanBenefitModule({kind,onImport}:{kind:ComparisonKind;onImport?
       const saveMonth=onlyCopart?coparticipationMonth:effectiveFrom;
       if(onlyCopart)await savePlanCoparticipation(kind,record.cpf,coparticipationMonth,coparticipation);
       else await savePlanBase(kind,saveMonth,[record]);
-      await reload();setDraft(null);
+      await reload(true);setDraft(null);
       app.addAudit({operation:onlyCopart?"Atualizou coparticipação mensal":editing?"Alterou cadastro do plano":"Adicionou cadastro do plano",module:"Benefícios",result:`${kind==="health"?"Saúde":"Odonto"} · ${saveMonth} · histórico preservado`,status:"SUCESSO"});
       toast("success",onlyCopart?"Coparticipação salva":"Cadastro salvo",onlyCopart?`Detalhamento de ${saveMonth.split("-").reverse().join("/")} atualizado.`:"A alteração não modifica comparativos já salvos.");
     }catch(e){toast("error","Não foi possível salvar",e instanceof Error?e.message:undefined);}finally{setBusy(false);}
@@ -145,7 +173,7 @@ export function PlanBenefitModule({kind,onImport}:{kind:ComparisonKind;onImport?
   };
   const confirmImport=async()=>{
     if(!preview)return;setBusy(true);
-    try {await savePlanBase(kind,month,preview.records,preview.source);await reload();setPreview(null);toast("success","Base importada",`${preview.records.length} cadastro(s). Os ausentes no arquivo não foram excluídos nem desativados.`);app.addAudit({operation:"Importou base de plano",module:"Benefícios",result:`${kind} · ${preview.records.length} cadastros · vigência ${month}`,fileName:preview.source,status:preview.issues.length?"AVISO":"SUCESSO"});}
+    try {await savePlanBase(kind,month,preview.records,preview.source);await reload(true);setPreview(null);toast("success","Base importada",`${preview.records.length} cadastro(s). Os ausentes no arquivo não foram excluídos nem desativados.`);app.addAudit({operation:"Importou base de plano",module:"Benefícios",result:`${kind} · ${preview.records.length} cadastros · vigência ${month}`,fileName:preview.source,status:preview.issues.length?"AVISO":"SUCESSO"});}
     catch(e){toast("error","Não foi possível importar",e instanceof Error?e.message:undefined);}finally{setBusy(false);}
   };
   const copySaved=()=>{
@@ -155,23 +183,24 @@ export function PlanBenefitModule({kind,onImport}:{kind:ComparisonKind;onImport?
   };
   return <div className="stack-gap plan-benefit-module">
     <div className="tabs benefit-inner-tabs"><button className={tab==="base"?"active":""} onClick={()=>setTab("base")}>Base de dados</button><button className={tab==="monthly"?"active":""} onClick={()=>setTab("monthly")}>Conferência mensal</button></div>
-    {tab==="monthly"?<PlanComparison kind={kind} onImport={onImport} baseVersions={error||loading?undefined:versions} baseLoading={loading} baseError={error}/>:<>
+    {tab==="monthly"?<PlanComparison kind={kind} onImport={onImport} initialFilter={initialMonthly?"DIVERGENTES":undefined}
+      baseVersions={latestError?undefined:latest??undefined} baseLoading={!latest&&!latestError} baseError={latestError}/>:<>
       {error&&<div className="plan-base-error" role="alert">{error}<button className="button secondary" onClick={()=>void reload()}>Tentar novamente</button></div>}
       <div className="metrics-grid"><MetricCard label="CADASTROS NA VIGÊNCIA" value={current.length}/><MetricCard label="ATIVOS" value={active.length} tone="success"/><MetricCard label="DESCONTO PREVISTO" value={formatMoney(active.reduce((sum,row)=>sum+(row.value??0),0))}/><MetricCard label="PENDENTES RH" value={pending.length} tone={pending.length?"warning":"success"}/></div>
       <section className="surface"><div className="section-header"><div><h3>Base de dados · {kind==="health"?"Plano de Saúde":"Plano Odontológico"}</h3><p>CPF, plano e desconto mensal. A vigência exibe o histórico; a Conferência mensal usa o cadastro mais recente para qualquer folha.</p></div><button className="button primary" disabled={busy||Boolean(error)||loading} onClick={()=>{setEditing(false);setDraft(emptyDraft(month));}}><Plus/> Adicionar funcionário</button></div>
-        <div className="plan-base-toolbar"><div className="search-box"><Search/><input aria-label="Pesquisar cadastro do plano" placeholder="Pesquisar nome, CPF, empresa ou OBS" value={query} onChange={e=>setQuery(e.target.value)}/></div><label className="field"><span>Vigência em exibição</span><input type="month" value={month} onChange={e=>{if(e.target.value)setMonth(e.target.value);}}/></label><label className="field"><span>Situação</span><select value={status} onChange={e=>setStatus(e.target.value)}><option value="TODOS">Ativos, inativos e pendentes</option><option value="ATIVO">Ativos</option><option value="INATIVO">Inativos</option><option value="PENDENTE">Pendentes RH</option><option value="EXCLUIDO">Excluídos da base</option></select></label></div>
+        <div className="plan-base-toolbar"><div className="search-box"><Search/><input aria-label="Pesquisar cadastro do plano" placeholder="Pesquisar nome, CPF, empresa ou OBS" value={query} onChange={e=>setQuery(e.target.value)}/></div><MonthPicker label="Vigência do plano" value={month} disabled={busy} onChange={setMonth}/><label className="field"><span>Situação</span><select value={status} onChange={e=>setStatus(e.target.value)}><option value="TODOS">Ativos, inativos e pendentes</option><option value="ATIVO">Ativos</option><option value="INATIVO">Inativos</option><option value="PENDENTE">Pendentes RH</option><option value="EXCLUIDO">Excluídos da base</option></select></label></div>
         <div className={`plan-base-filters${healthPlan?" plan-base-filters-health":""}`}>
           {healthPlan&&<MultiSelectFilter label="Empresa" allLabel="Todas as empresas" pluralLabel="empresas" options={locationsLoading?[]:filterOptions(locationsForFilters.map(location=>location.companyGroup),"Empresa não informada")} values={companies} onChange={setCompanies}/>}
           <MultiSelectFilter label="Cidade" allLabel="Todas as cidades" pluralLabel="cidades" options={locationsLoading?[]:filterOptions(locationsForFilters.map(location=>location.city),"Cidade não informada")} values={cities} onChange={setCities}/>
-          <MultiSelectFilter label="Setor" allLabel="Todos os setores" pluralLabel="setores" options={filterOptions(versions.map(row=>row.department),"Setor não informado")} values={departments} onChange={setDepartments}/>
-          <MultiSelectFilter label="Plano" allLabel="Todos os planos" pluralLabel="planos" options={filterOptions(versions.map(row=>row.plan),"Plano não informado")} values={plans} onChange={setPlans}/>
+          <MultiSelectFilter label="Setor" allLabel="Todos os setores" pluralLabel="setores" options={filterOptions(filterVersions.map(row=>row.department),"Setor não informado")} values={departments} onChange={setDepartments}/>
+          <MultiSelectFilter label="Plano" allLabel="Todos os planos" pluralLabel="planos" options={filterOptions(filterVersions.map(row=>row.plan),"Plano não informado")} values={plans} onChange={setPlans}/>
         </div>
         {healthPlan&&locationError&&<div className="plan-base-error" role="status">Não foi possível consultar cidades e empresas no cadastro de funcionários.<button className="button secondary" onClick={()=>{setLocationError(false);setLocationAttempt(value=>value+1);}}>Recarregar cadastro</button></div>}
         <div className="plan-base-actions"><label className="button secondary"><Upload/>{busy?"Aguarde...":"Importar base XLS/XLSX"}<input hidden type="file" accept=".xls,.xlsx" disabled={busy||Boolean(error)||loading} onChange={e=>{const f=e.target.files?.[0];if(f)void importFile(f);e.currentTarget.value="";}}/></label><button className="button secondary" disabled={busy||!state||Boolean(error)||loading} onClick={copySaved}>Copiar referência salva</button><label className="checkbox-line"><input type="checkbox" checked={history} onChange={e=>setHistory(e.target.checked)}/><History size={14}/> Mostrar histórico de versões</label>{filtered&&<button className="button secondary" onClick={()=>{setQuery("");setCompanies([]);setCities([]);setDepartments([]);setPlans([]);setStatus("TODOS");}}>Limpar filtros</button>}<span>{visible.length} registro(s)</span></div>
         <div className="plan-base-exports"><button className="button secondary" disabled={busy||Boolean(error)||loading||locationsLoading||history||!visible.length} title={history?"Desmarque Mostrar histórico de versões para exportar a base mensal.":"Exporta todos os cadastros nos filtros selecionados."} onClick={()=>void exportBase()}><Download/> Exportar base para fatura (.xlsx)</button><button className="button secondary" disabled={busy} onClick={()=>void exportBase(true)}><Download/> Baixar modelo de importação (.xlsx)</button><small>{history?"Desmarque Mostrar histórico de versões para exportar a base mensal.":"Para reajustar a Unimed, filtre o plano, exporte a base, altere os valores e reimporte na vigência desejada."}</small></div>
         <p className="plan-base-import-help">Obrigatórias: <strong>NOME, CPF e DESC FOLHA</strong> (ou VALOR). Opcionais: EMPRESA, CIDADE, SETOR, PLANO, FATURA, COPARTICIPACAO, COMPETENCIA COPARTICIPACAO, OBS e SITUACAO. A coparticipação é detalhada por mês e não é repetida no mês seguinte. A conferência usa DESC FOLHA, sem somar FATURA ou coparticipação.</p>
         {pending.length>0&&<div className="inline-warning plan-base-pending">Existem {pending.length} CPF(s) pendentes RH. Nenhum valor foi presumido para eles. Edite o cadastro depois da confirmação do RH.</div>}
-        <div className="table-scroll plan-base-scroll"><table className="data-table plan-base-table">
+        <div className="table-scroll plan-base-scroll"><table className="data-table plan-base-table" aria-busy={loading}>
           <thead><tr><th>Funcionário</th><th>CPF</th><th>Empresa / cidade</th><th>Plano / setor</th><th className="right">Desconto previsto</th><th className="right">Coparticipação<small className="block-muted">{history?"Mês do lançamento":month.split("-").reverse().join("/")}</small></th><th className="right">FATURA</th><th>OBS</th><th>Situação</th><th>Vigência</th><th>Atualizado em</th><th>Ações</th></tr></thead>
           <tbody>{visible.map(({row,location})=><tr key={row.id} className={row.status==="PENDENTE"?"row-warning":undefined}>
             <td data-label="Funcionário"><strong>{row.name}</strong><small className="block-muted">{row.source}</small></td>
@@ -208,7 +237,7 @@ export function PlanBenefitModule({kind,onImport}:{kind:ComparisonKind;onImport?
         <p className="plan-copart-help">Este lançamento detalha somente o mês escolhido. Branco significa não informado; zero significa coparticipação zerada. O desconto cadastrado e os outros meses são preservados.</p>
         <div className="modal-actions"><button type="button" className="button secondary" disabled={busy} onClick={()=>setCopartDraft(null)}>Cancelar</button><button type="submit" className="button primary" disabled={busy}>Salvar coparticipação</button></div>
       </form></div>}
-      <ConfirmationModal open={Boolean(target)} danger title="Excluir da base sem apagar o histórico?" description={`Será criada uma versão excluída em ${month}, sem apagar o histórico. A Conferência mensal passa a considerar este CPF sem desconto previsto na base atual, para qualquer folha. Comparativos já salvos continuam disponíveis.`} confirmLabel="Excluir da base" onClose={()=>{if(!busy)setTarget(null);}} onConfirm={()=>{if(!target||busy)return;setBusy(true);void savePlanBase(kind,month,[{...target,status:"EXCLUIDO"}]).then(async()=>{await reload();setTarget(null);toast("success","Cadastro excluído da base","O histórico foi preservado.");}).catch(e=>toast("error","Não foi possível excluir",e instanceof Error?e.message:undefined)).finally(()=>setBusy(false));}}/>
+      <ConfirmationModal open={Boolean(target)} danger title="Excluir da base sem apagar o histórico?" description={`Será criada uma versão excluída em ${month}, sem apagar o histórico. A Conferência mensal passa a considerar este CPF sem desconto previsto na base atual, para qualquer folha. Comparativos já salvos continuam disponíveis.`} confirmLabel="Excluir da base" onClose={()=>{if(!busy)setTarget(null);}} onConfirm={()=>{if(!target||busy)return;setBusy(true);void savePlanBase(kind,month,[{...target,status:"EXCLUIDO"}]).then(async()=>{await reload(true);setTarget(null);toast("success","Cadastro excluído da base","O histórico foi preservado.");}).catch(e=>toast("error","Não foi possível excluir",e instanceof Error?e.message:undefined)).finally(()=>setBusy(false));}}/>
     </>}
   </div>;
 }

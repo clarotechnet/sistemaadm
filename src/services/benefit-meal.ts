@@ -80,12 +80,12 @@ export async function saveMealWorkdayOverride(month: string, employeeId: string,
   if (!data?.ok) throw new Error("O ajuste de dias previstos não foi confirmado.");
 }
 
-export async function syncMealPeriod(period: MealPeriod, progress?: (message: string) => void) {
+export async function syncMealPeriod(period: MealPeriod, progress?: (message: string) => void, retryFrom?: string) {
   mealPeriod(period.start, period.end);
   const client = createSupabaseBrowserClient();
   await requireMealRateBackend();
-  progress?.("Consultando faltas e atestados...");
-  const { data, error } = await client.functions.invoke("sync-benefit-meal", { body: { start: period.start, end: period.end } });
+  progress?.(retryFrom?"Consultando unidades pendentes...":"Consultando faltas e atestados...");
+  const { data, error } = await client.functions.invoke("sync-benefit-meal", { body: { start: period.start, end: period.end, ...(retryFrom?{retryFrom}:{}) } });
   if (error) {
     const context = (error as { context?: unknown }).context;
     if (context instanceof Response) {

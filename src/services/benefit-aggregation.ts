@@ -1,15 +1,19 @@
 import { createSupabaseBrowserClient } from "../lib/supabase/client";
 import type { AggregationBaseRecord, AggregationMonthlyRecord, EmployeeStatus } from "../types";
 
-type AggregationSyncRun={id:string;status:"RUNNING"|"SUCCESS"|"ERROR";started_at:string;completed_at:string|null;triggered_by_name:string;processed_count:number;warning_message:string|null};
+type AggregationUnitCoverage = {
+  unit_id:string;sources:{type:"FALTA"|"ATESTADO"|"FERIAS";checked_at:string|null;source:string|null;issue:string|null;updated_through:string|null}[];
+};
+type AggregationSyncRun={id:string;status:"RUNNING"|"SUCCESS"|"PARTIAL"|"ERROR";started_at:string;completed_at:string|null;triggered_by_name:string;processed_count:number;warning_message:string|null;unit_coverage?:AggregationUnitCoverage[];checkpoint_version?:boolean};
 export type AggregationSyncInfo={lastSuccess:AggregationSyncRun|null;latestAttempt:AggregationSyncRun|null};
 export async function loadAggregationSyncInfo(competence:string):Promise<AggregationSyncInfo>{
   if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(competence))throw new Error("Competência inválida.");
   const db=createSupabaseBrowserClient(),fields="id,status,started_at,completed_at,triggered_by_name,processed_count,warning_message";
-  const [last,latest]=await Promise.all([
-    db.from("benefit_aggregation_sync_runs").select(fields).eq("competence",competence+"-01").eq("status","SUCCESS").not("completed_at","is",null).order("completed_at",{ascending:false}).limit(1).maybeSingle(),
-    db.from("benefit_aggregation_sync_runs").select(fields).eq("competence",competence+"-01").order("started_at",{ascending:false}).limit(1).maybeSingle(),
-  ]);
+  const lastQuery=db.from("benefit_aggregation_sync_runs").select(fields).eq("competence",competence+"-01").eq("status","SUCCESS").not("completed_at","is",null).order("completed_at",{ascending:false}).order("id").limit(1).maybeSingle();
+  const latestQuery=(columns:string)=>db.from("benefit_aggregation_sync_runs").select(columns).eq("competence",competence+"-01").order("started_at",{ascending:false}).order("id").limit(1).maybeSingle();
+  const [last,latest]=await Promise.all([lastQuery,latestQuery(fields+",unit_coverage,checkpoint_version").then(result=>
+    ["42703","PGRST204"].includes(result.error?.code??"")?latestQuery(fields):result,
+  )]);
   if(last.error||latest.error)throw new Error(last.error?.message??latest.error!.message);
   return{lastSuccess:last.data as AggregationSyncRun|null,latestAttempt:latest.data as AggregationSyncRun|null};
 }
@@ -25,6 +29,7 @@ type MonthlyRow = {
   admission_date:string|null; termination_date:string|null; absence_days:number|string; medical_days:number|string;
   vacation_days:number|string; maintenance_vehicle_days:number|string; employment_days:number|string; payable_days:number|string; amount_due:number|string;
   calculation_note:string; synced_at:string;
+  fleet_maintenance_days?:number|null; fleet_synced_at?:string|null; maintenance_is_manual?:boolean;
 };
 
 const baseFromRow=(row:BaseRow):AggregationBaseRecord=>({
@@ -40,7 +45,56 @@ const monthlyFromRow=(row:MonthlyRow):AggregationMonthlyRecord=>({
   absenceDays:Number(row.absence_days??0),medicalDays:Number(row.medical_days??0),vacationDays:Number(row.vacation_days??0),
   maintenanceVehicleDays:Number(row.maintenance_vehicle_days??0),employmentDays:Number(row.employment_days??30),payableDays:Number(row.payable_days??30),amountDue:Number(row.amount_due??0),
   calculationNote:row.calculation_note??"",syncedAt:row.synced_at,
+  fleetMaintenanceDays:row.fleet_maintenance_days??null,fleetSyncedAt:row.fleet_synced_at??null,maintenanceIsManual:row.maintenance_is_manual??false,
 });
+
+export type AggregationDraft = { rows: AggregationMonthlyRecord[]; signature: string | null };
+export async function loadAggregationDraft(competence: string): Promise<AggregationDraft> {
+  const {data,error}=await createSupabaseBrowserClient().rpc("get_benefit_aggregation_draft",{p_competence:fleetCompetence(competence)});
+  if(error?.code==="PGRST202")return {rows:await listAggregationMonthly(competence),signature:null};
+  if(error)throw new Error(error.message);
+  const draft=data as {rows:MonthlyRow[];signature:string};
+  return {rows:draft.rows.map(monthlyFromRow).sort((a,b)=>a.employeeName.localeCompare(b.employeeName,"pt-BR")),signature:draft.signature};
+}
+
+export type AggregationClosing = {
+  id:string; revision:number; row_count:number; approved_at:string; approved_by_name:string;
+  reopened_at:string|null; reopened_by_name:string|null;
+};
+export async function listAggregationClosings(competence:string):Promise<AggregationClosing[]|null> {
+  const {data,error}=await createSupabaseBrowserClient().from("benefit_aggregation_closings")
+    .select("id,revision,row_count,approved_at,approved_by_name,reopened_at,reopened_by_name")
+    .eq("competence",fleetCompetence(competence)).order("revision",{ascending:false});
+  if(error?.code==="PGRST205"||error?.code==="42P01")return null;
+  if(error)throw new Error(error.message);
+  return (data??[]) as AggregationClosing[];
+}
+export async function changeAggregationClosing(competence:string,change:{signature:string}|{reopenId:string}) {
+  const {error}=await createSupabaseBrowserClient().rpc("change_benefit_aggregation_closing",{
+    p_competence:fleetCompetence(competence),p_signature:"signature" in change?change.signature:null,
+    p_reopen_id:"reopenId" in change?change.reopenId:null,
+  });
+  if(error)throw new Error(error.message);
+}
+
+export async function loadApprovedAggregation(competence:string,id:string) {
+  const {data,error}=await createSupabaseBrowserClient().from("benefit_aggregation_closings")
+    .select("snapshot_rows,sources").eq("competence",fleetCompetence(competence)).eq("id",id).single();
+  if(error)throw new Error(error.message);
+  return {rows:(data.snapshot_rows as MonthlyRow[]).map(monthlyFromRow).sort((a,b)=>a.employeeName.localeCompare(b.employeeName,"pt-BR")),
+    sources:data.sources as {payroll_sources:{file_name:string}[];quark_run?:{completed_at:string}|null;fleet_run?:{completed_at:string}|null}};
+}
+
+export type AggregationOverview = {rows:number;differences:number;approvedRevision:number|null};
+export async function loadAggregationOverview(competence:string):Promise<AggregationOverview> {
+  const {data,error}=await createSupabaseBrowserClient().rpc("get_aggregation_overview",{p_competence:fleetCompetence(competence)});
+  if(error?.code==="PGRST202"){
+    const rows=await listAggregationMonthly(competence);
+    return {rows:rows.length,differences:rows.filter(row=>Math.abs(row.baseValue-row.amountDue)>0.005).length,approvedRevision:null};
+  }
+  if(error)throw new Error(error.message);
+  return data as AggregationOverview;
+}
 
 export async function listAggregationBase():Promise<AggregationBaseRecord[]>{
   const supabase=createSupabaseBrowserClient();
@@ -171,11 +225,11 @@ function safeSheetName(value:string,fallback:string){
   const clean=[...value].map(char=>invalid.includes(char)?" ":char).join("").replace(/\s+/g," ").trim()||fallback;
   return clean.slice(0,31);
 }
-export async function exportAggregationPaymentExcel(rows:AggregationMonthlyRecord[],competence:string){
+export async function exportAggregationPaymentExcel(rows:AggregationMonthlyRecord[],competence:string,revision?:number){
   if(!rows.length)throw new Error("Não há pagamentos para exportar com os filtros atuais.");
   const XLSX=await import("xlsx");
   const workbook=XLSX.utils.book_new();
-  workbook.Props={Author:"RH TechNET",Company:"TechNET",Title:"Pagamento de Agregamento "+competence};
+  workbook.Props={Author:"RH TechNET",Company:"TechNET",Title:"Pagamento de Agregamento "+competence+(revision===undefined?"":" · versão "+revision)};
   const grouped=new Map<string,AggregationMonthlyRecord[]>();
   for(const row of rows){
     const key=row.company.trim()||"SEM EMPRESA";
@@ -204,11 +258,11 @@ export async function exportAggregationPaymentExcel(rows:AggregationMonthlyRecor
   }
   const output=XLSX.write(workbook,{type:"array",bookType:"xlsx",compression:true});
   const {downloadFile}=await import("../utils/download");
-  downloadFile(output,"pagamento_agregamento_"+competence+".xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  downloadFile(output,"pagamento_agregamento_"+competence+(revision===undefined?"":"_v"+revision)+".xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
 }
-export async function syncAggregationMonth(competence:string){
+export async function syncAggregationMonth(competence:string,retryFrom?:string){
   const supabase=createSupabaseBrowserClient();
-  const {data,error}=await supabase.functions.invoke("sync-benefit-aggregation",{body:{competence}});
+  const {data,error}=await supabase.functions.invoke("sync-benefit-aggregation",{body:{competence,...(retryFrom?{retryFrom}:{})}});
   if(error){
     const context=(error as {context?:unknown}).context;
     if(context instanceof Response){
@@ -222,7 +276,7 @@ export async function syncAggregationMonth(competence:string){
     }
     throw error;
   }
-  const body=(data??{}) as {ok?:boolean;error?:string;rows?:number;events?:number;faltas?:number;atestados?:number;ferias?:number;espelhoOk?:boolean;espelhoError?:string;faltasSource?:string;faltasUpdatedThrough?:string;warnings?:string[]};
+  const body=(data??{}) as {ok?:boolean;error?:string;rows?:number;events?:number;faltas?:number;atestados?:number;ferias?:number;partial?:boolean;pendingUnits?:number;warnings?:string[]};
   if(!body.ok)throw new Error(body.error??"Não foi possível atualizar o Agregamento pelo QuarkRH.");
   return body;
 }

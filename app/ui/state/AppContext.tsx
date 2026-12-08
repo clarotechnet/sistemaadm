@@ -26,7 +26,7 @@ type AppContextValue = {
   savedDental: PlanComparisonState | null;
   planBases: PlanBases;
   planBaseErrors: Record<ComparisonKind, string>;
-  refreshPlanBase: (kind:ComparisonKind) => Promise<void>;
+  refreshPlanBase: (kind:ComparisonKind, afterWrite?:boolean) => Promise<void>;
   settings: SystemSettings;
   settingsLoading: boolean;
   refreshSettings: () => Promise<void>;
@@ -56,22 +56,24 @@ export function AppProvider({ children, user = demoUser }: { children: React.Rea
   const [savedDental, setSavedDental] = useState<PlanComparisonState | null>(null);
   const [planBases,setPlanBases]=useState<PlanBases>({health:null,dental:null});
   const [planBaseErrors,setPlanBaseErrors]=useState({health:"",dental:""});
-  const baseRequests=useRef({health:0,dental:0});
+  const baseRequests=useRef<Partial<Record<ComparisonKind,Promise<void>>>>({});
   const [settings,setSettings]=useState<SystemSettings>(defaultSettings);
   const [settingsLoading,setSettingsLoading]=useState(true);
   const [audits, setAudits] = useState<AuditEntry[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const refreshPlanBase=useCallback(async(kind:ComparisonKind)=>{
-    const request=++baseRequests.current[kind];
-    try {
-      const versions=await listPlanBase(kind);
-      if(request!==baseRequests.current[kind])return;
-      setPlanBases(current=>JSON.stringify(current[kind])===JSON.stringify(versions)?current:{...current,[kind]:versions});
-      setPlanBaseErrors(current=>current[kind]?{...current,[kind]:""}:current);
-    }catch(error){
-      if(request===baseRequests.current[kind])setPlanBaseErrors(current=>({...current,[kind]:error instanceof Error?error.message:"Falha ao carregar a base."}));
-    }
+  const refreshPlanBase=useCallback(async(kind:ComparisonKind,afterWrite=false)=>{
+    if(afterWrite)await baseRequests.current[kind];
+    if(baseRequests.current[kind])return baseRequests.current[kind];
+    const request=listPlanBase(kind,undefined,{month:null})
+      .then(versions=>{
+        setPlanBases(current=>JSON.stringify(current[kind])===JSON.stringify(versions)?current:{...current,[kind]:versions});
+        setPlanBaseErrors(current=>current[kind]?{...current,[kind]:""}:current);
+      })
+      .catch(error=>setPlanBaseErrors(current=>({...current,[kind]:error instanceof Error?error.message:"Falha ao carregar a base."})))
+      .finally(()=>{delete baseRequests.current[kind];});
+    baseRequests.current[kind]=request;
+    return request;
   },[]);
   const health=useMemo(()=>automaticPlanState(activePayroll,planBases.health,"health",settings.financialTolerance,planBaseErrors.health),[activePayroll,planBases.health,settings.financialTolerance,planBaseErrors.health]);
   const dental=useMemo(()=>automaticPlanState(activePayroll,planBases.dental,"dental",settings.financialTolerance,planBaseErrors.dental),[activePayroll,planBases.dental,settings.financialTolerance,planBaseErrors.dental]);
@@ -157,12 +159,13 @@ export function AppProvider({ children, user = demoUser }: { children: React.Rea
   useEffect(()=>{loadAuditEntries().then(setAudits).catch(()=>undefined)},[]);
   useEffect(()=>{
     const refresh=()=>{if(document.visibilityState!=="hidden")void Promise.all([refreshPlanBase("health"),refreshPlanBase("dental")]);};
+    if (!activePayroll || !["ADMINISTRADOR", "RH"].includes(user.role)) return;
     const start=window.setTimeout(refresh,0);
     const timer=window.setInterval(refresh,60000);
     window.addEventListener("focus",refresh);
     document.addEventListener("visibilitychange",refresh);
     return()=>{window.clearTimeout(start);window.clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};
-  },[refreshPlanBase]);
+  },[activePayroll?.id,refreshPlanBase,user.role]);
   useEffect(() => {
     const supabase = createSupabaseBrowserClient();
     let stopped = false;
