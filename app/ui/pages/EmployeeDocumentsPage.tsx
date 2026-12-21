@@ -22,15 +22,24 @@ import {
   uploadEmployeeDocument,
 } from "../../../src/services/employee-documents";
 import { ConfirmationModal, EmptyState, MetricCard, StatusBadge } from "../components/Common";
+import { MultiSelectFilter } from "../components/MultiSelectFilter";
 import { useApp } from "../state/AppContext";
 import { EmployeeDocumentBulkUploadModal, prepareBulkFiles, type BulkUploadForm } from "./EmployeeDocumentBulkUploadModal";
 import { normalizeDocumentMatchText } from "../../../src/modules/employees/document-matching";
+import { employeeUnit } from "../../../src/modules/employees/movements";
 import { EmployeeMovementsPanel } from "./EmployeeMovementsPanel";
 import { QuarkMappingModal } from "./QuarkMappingModal";
 
 type CenterView = "documents" | "employees" | "movements" | "trash";
 type EmployeeStatusFilter = "ALL" | EmployeeStatus;
+type EmployeeFilters = { name: string; cpf: string; departments: string[]; units: string[] };
 type EmployeeForm = { name: string; cpf: string; department: string; status: EmployeeStatus; admissionDate: string; terminationDate: string };
+
+const emptyEmployeeFilters: EmployeeFilters = { name: "", cpf: "", departments: [], units: [] };
+const employeeDepartment = (employee: Employee) => employee.department?.trim() || "Setor não informado";
+const employeeRegistryUnit = (employee: Employee) => employee.unitName?.trim() || employeeUnit(employee);
+const employeeFilterOptions = (values: string[]) => [...new Set(values)]
+  .sort((a, b) => a.localeCompare(b, "pt-BR")).map(value => ({ value, label: value }));
 
 const currentCompetence = () => {
   const date = new Date();
@@ -69,6 +78,7 @@ export function EmployeeDocumentsPage() {
   const [query, setQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [employeeStatusFilter, setEmployeeStatusFilter] = useState<EmployeeStatusFilter>("ALL");
+  const [employeeFilters, setEmployeeFilters] = useState<EmployeeFilters>(emptyEmployeeFilters);
   const [showVersions, setShowVersions] = useState(false);
   const [loadingBase, setLoadingBase] = useState(true);
   const [loadingDocuments, setLoadingDocuments] = useState(true);
@@ -161,7 +171,22 @@ export function EmployeeDocumentsPage() {
   const visibleTrash = trash.filter(matchesFilters);
   const activeEmployees = employees.filter(employee => employee.status === "ATIVO");
   const disconnectedEmployees = employees.filter(employee => employee.status === "DESLIGADO");
-  const visibleEmployees = employeeStatusFilter === "ALL" ? employees : employees.filter(employee => employee.status === employeeStatusFilter);
+  const [departmentOptions, unitOptions] = useMemo(() => [
+    employeeFilterOptions(employees.map(employeeDepartment)),
+    employeeFilterOptions(employees.map(employeeRegistryUnit)),
+  ], [employees]);
+  const visibleEmployees = useMemo(() => {
+    const name = normalizeDocumentMatchText(employeeFilters.name);
+    const cpf = employeeFilters.cpf.replace(/\D/g, "");
+    return employees.filter(employee => (employeeStatusFilter === "ALL" || employee.status === employeeStatusFilter)
+      && (!name || normalizeDocumentMatchText(employee.name).includes(name))
+      && (!cpf || employee.cpf.includes(cpf))
+      && (!employeeFilters.departments.length || employeeFilters.departments.includes(employeeDepartment(employee)))
+      && (!employeeFilters.units.length || employeeFilters.units.includes(employeeRegistryUnit(employee))));
+  }, [employees, employeeFilters, employeeStatusFilter]);
+  const hasEmployeeFilters = employeeStatusFilter !== "ALL" || Boolean(
+    employeeFilters.name || employeeFilters.cpf || employeeFilters.departments.length || employeeFilters.units.length,
+  );
   const requiredCategories = categories.filter(category => category.monthlyRequired);
   const currentDocuments = documents.filter(document => document.isCurrent);
   const receivedKeys = new Set(currentDocuments.map(document => `${document.employeeId}:${document.categoryId}`));
@@ -441,8 +466,30 @@ export function EmployeeDocumentsPage() {
           <span>Desligados</span><strong>{loadingBase ? "—" : disconnectedEmployees.length}</strong><small>clique para visualizar</small>
         </button>
       </div>
-      <div className="employee-filter-summary"><span>Exibindo <strong>{visibleEmployees.length}</strong> de {employees.length} funcionário(s)</span>{employeeStatusFilter !== "ALL" && <button type="button" onClick={() => setEmployeeStatusFilter("ALL")}>Limpar filtro</button>}</div>
-      {employees.length ? <div className="table-scroll"><table className="data-table employees-table">
+      <div className="employee-registry-filters" role="group" aria-label="Filtros de funcionários">
+        <label className="field"><span>Nome</span>
+          <input type="search" placeholder="Pesquisar por nome" value={employeeFilters.name}
+            onChange={event => setEmployeeFilters({ ...employeeFilters, name: event.target.value })} />
+        </label>
+        <label className="field"><span>CPF</span>
+          <input type="search" inputMode="numeric" placeholder="Pesquisar por CPF" value={employeeFilters.cpf}
+            onChange={event => setEmployeeFilters({ ...employeeFilters, cpf: event.target.value })} />
+        </label>
+        <MultiSelectFilter label="Setor" allLabel="Todos os setores" pluralLabel="setores" options={departmentOptions}
+          values={employeeFilters.departments} onChange={departments => setEmployeeFilters(current => ({ ...current, departments }))}
+          searchable searchPlaceholder="Pesquisar setor" />
+        <MultiSelectFilter label="Unidade" allLabel="Todas as unidades" pluralLabel="unidades" options={unitOptions}
+          values={employeeFilters.units} onChange={units => setEmployeeFilters(current => ({ ...current, units }))}
+          searchable searchPlaceholder="Pesquisar unidade" />
+      </div>
+      <div className="employee-filter-summary">
+        <span aria-live="polite">Exibindo <strong>{visibleEmployees.length}</strong> de {employees.length} funcionário(s)</span>
+        {hasEmployeeFilters && <button type="button" onClick={() => {
+          setEmployeeFilters(emptyEmployeeFilters);
+          setEmployeeStatusFilter("ALL");
+        }}>Limpar filtros</button>}
+      </div>
+      {visibleEmployees.length ? <div className="table-scroll"><table className="data-table employees-table">
         <thead><tr><th>Funcionário</th><th>CPF</th><th>Setor / Equipe</th><th>Unidade do RH</th><th>Cargo</th><th>Origem</th><th>Status</th>{canManage && <th className="right">Ações</th>}</tr></thead>
         <tbody>{visibleEmployees.map(employee => <tr key={employee.id}>
           <td><strong>{employee.name}</strong>{employee.externalUnitName && <small className="block-muted">{employee.externalUnitName}</small>}</td>
@@ -454,7 +501,7 @@ export function EmployeeDocumentsPage() {
           <td><StatusBadge status={employee.status} /></td>
           {canManage && <td><div className="row-actions document-actions">{employee.source === "MANUAL" ? <button title="Editar funcionário" onClick={() => openEmployee(employee)}><Pencil /></button> : <span className="employee-managed-label" title="Nome, CPF, setor, cargo e status são atualizados pelo QuarkRH">Sincronizado</span>}</div></td>}
         </tr>)}</tbody>
-      </table></div> : <EmptyState icon={<Users />} title={loadingBase ? "Carregando funcionários..." : "Nenhum funcionário cadastrado"} description="Sincronize com o QuarkRH ou cadastre um funcionário manualmente." action={canManage ? <button className="button secondary" disabled={syncingEmployees} onClick={() => void syncQuarkEmployees()}><RefreshCw /> Sincronizar QuarkRH</button> : undefined} />}
+      </table></div> : employees.length ? <EmptyState icon={<Search />} title="Nenhum funcionário encontrado" description="Ajuste os filtros para ver outros cadastros." /> : <EmptyState icon={<Users />} title={loadingBase ? "Carregando funcionários..." : "Nenhum funcionário cadastrado"} description="Sincronize com o QuarkRH ou cadastre um funcionário manualmente." action={canManage ? <button className="button secondary" disabled={syncingEmployees} onClick={() => void syncQuarkEmployees()}><RefreshCw /> Sincronizar QuarkRH</button> : undefined} />}
     </section>}
 
     {view === "movements" && <EmployeeMovementsPanel employees={employees} loading={loadingBase} onSync={() => void syncQuarkEmployees()} syncing={syncingEmployees} lastSync={employeeSync?.completedAt ?? employeeSync?.startedAt ?? null} />}

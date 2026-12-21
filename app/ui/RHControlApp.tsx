@@ -16,8 +16,9 @@ import { EmployeeDocumentsPage } from "./pages/EmployeeDocumentsPage";
 import { BenefitsPage, type BenefitsShortcut } from "./pages/BenefitsPage";
 import { PayrollAuditPage } from "./pages/PayrollAuditPage";
 import { SchedulesPage } from "./pages/SchedulesPage";
+import { PremiacaoPage } from "./pages/PremiacaoPage";
 
-const validRoutes:AppRoute[]=["dashboard","payroll","conferencia","documents","pdfs","reports","history","users","benefits","escalas","settings"];
+const validRoutes:AppRoute[]=["dashboard","payroll","conferencia","documents","pdfs","reports","history","users","benefits","premiacao","escalas","settings"];
 function routeFromPath(path=window.location.pathname):AppRoute{const value=path.split("/").filter(Boolean)[0] as AppRoute;return validRoutes.includes(value)?value:"dashboard"}
 function benefitDestination() {
   const params=new URLSearchParams(window.location.search);
@@ -47,6 +48,8 @@ export function RHControlApp({user,initialRoute="dashboard"}:{user:UserProfile;i
   };
   const page=route==="dashboard"?<DashboardPage navigate={openPage} onImport={onImport} onReview={openReview}/>:route==="payroll"?<PayrollPage initialTab={openPayrollImport?"imports":undefined}/>:route==="conferencia"?<PayrollAuditPage onImport={onImport}/>:route==="documents"?<EmployeeDocumentsPage/>:route==="pdfs"?<PdfToolsPage/>:route==="reports"?<ReportsPage/>:route==="history"?<HistoryPage/>:route==="users"?<UsersPage/>:route==="benefits"?<BenefitsPage key={`${benefitTarget.shortcut}:${benefitTarget.month}`} onImport={onImport} shortcut={benefitTarget.shortcut} reviewMonth={benefitTarget.month}/>:route==="escalas"?(
     ["ADMINISTRADOR","RH"].includes(user.role)?<SchedulesPage/>:<EmptyState title="Acesso restrito" description="A consulta de escalas está disponível para a equipe de RH." />
+  ):route==="premiacao"?(
+    ["ADMINISTRADOR","RH"].includes(user.role)?<PremiacaoPage/>:<EmptyState title="Acesso restrito" description="A consulta de premiações está disponível para a equipe de RH." />
   ):<SettingsPage/>;
   return <AppProvider user={user}><AppShell route={route} onNavigate={navigate}>{page}</AppShell><Toasts/></AppProvider>;
 }

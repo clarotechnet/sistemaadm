@@ -1,0 +1,149 @@
+.premiacao-panel {
+  container: premiacao / inline-size;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.premiacao-toolbar,
+.premiacao-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.premiacao-toolbar {
+  justify-content: space-between;
+  padding: 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.premiacao-toolbar h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.premiacao-toolbar p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.premiacao-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  padding: 16px 18px;
+}
+
+.premiacao-panel .field {
+  min-width: 0;
+  margin: 0;
+}
+
+.premiacao-filters .field { flex: 1 1 148px; }
+.premiacao-filters .month-picker { flex-basis: 236px; }
+
+.premiacao-filters input {
+  width: 100%;
+}
+
+.premiacao-table-scroll {
+  max-height: 65dvh;
+  border-top: 1px solid var(--border);
+}
+
+.premiacao-table {
+  width: 100%;
+  min-width: 520px;
+  table-layout: fixed;
+}
+
+.premiacao-cnpj-col { width: 23%; }
+.premiacao-cpf-col { width: 17%; }
+.premiacao-amount-col { width: 22%; }
+
+.premiacao-table th,
+.premiacao-table td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.premiacao-table th:last-child,
+.premiacao-table td:last-child {
+  text-align: right;
+}
+
+.premiacao-table td small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.premiacao-document {
+  font-variant-numeric: tabular-nums;
+}
+
+.premiacao-mobile-label { display: none; }
+
+.premiacao-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0 18px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.premiacao-notice.error { color: var(--danger); }
+
+@container premiacao (width < 570px) {
+  .premiacao-table,
+  .premiacao-table tbody {
+    display: block;
+    min-width: 0;
+  }
+
+  .premiacao-table colgroup { display: none; }
+
+  .premiacao-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .premiacao-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    grid-template-areas: "employee amount" "company cpf";
+    gap: 10px 12px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .premiacao-table tbody tr:last-child { border-bottom: 0; }
+
+  .premiacao-table td {
+    display: block;
+    border: 0;
+    padding: 0;
+  }
+
+  .premiacao-table td:nth-child(1) { grid-area: company; }
+  .premiacao-table td:nth-child(2) { grid-area: employee; }
+  .premiacao-table td:nth-child(3) { grid-area: cpf; }
+  .premiacao-table td:nth-child(4) { grid-area: amount; }
+
+  .premiacao-mobile-label {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--muted);
+    font-size: 10px;
+  }
+}

@@ -585,6 +585,16 @@ body{font-size:14px}.control-shell{min-height:100vh;display:flex;--sidebar-width
 .employee-status-kpi>small{margin-top:6px;font-size:8px;color:#8a929b}
 .employee-status-kpi.active{border-color:#c91818;box-shadow:0 0 0 2px #c9181817}
 .employee-status-kpi.active-status>strong{color:#16834f}.employee-status-kpi.disconnected>strong{color:#b42318}
+.employee-registry-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  align-items: end;
+  gap: 10px;
+  padding: 12px 14px 4px;
+}
+.employee-registry-filters .field{min-width:0;margin:0;gap:7px}
+.employee-registry-filters .field>span{font-size:11px;font-weight:600;color:var(--muted)}
+.employee-registry-filters .field input{box-sizing:border-box;width:100%;min-width:0;height:40px;background:var(--bg);color:var(--text);border-color:var(--border);font-size:12px}
 .employee-filter-summary{min-height:42px;padding:8px 14px;border-bottom:1px solid #eee;display:flex;align-items:center;justify-content:space-between;gap:10px;color:#667085;font-size:8px}
 .employee-filter-summary button{border:0;background:transparent;color:var(--primary);font-weight:800;font-size:8px;padding:5px 0;cursor:pointer}
 :root[data-theme='dark'] .employee-status-kpis{background:#15181b;border-color:#30353b}

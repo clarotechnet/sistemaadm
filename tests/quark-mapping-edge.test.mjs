@@ -24,7 +24,7 @@ test("actual employee handler discovers all units, imports only enabled units an
    if (url.pathname.endsWith("complete_quark_rh_sync")) { complete = JSON.parse(init.body); return Response.json({ created: 1, updated: 1, linked: 0, received: 3, skipped: 1, conflicts: 0, unmapped: 1 }); }
   }
   if (url.hostname === "quark.example.invalid") {
-   if (url.pathname.endsWith("/unidades")) return Response.json({ dados: [{ id: "9417839", nomeFantasia: "VNA NATAL" }, { id: "13852937", nomeFantasia: "RDT JOAO PESSOA" }, { id: "99900000", nomeFantasia: "Nova empresa não selecionada" }] });
+   if (url.pathname.endsWith("/unidades")) return Response.json({ dados: [{ id: "9417839", nomeFantasia: "VNA NATAL", cpfCnpj: "12.345.678/0001-95" }, { id: "13852937", nomeFantasia: "RDT JOAO PESSOA", cpfCnpj: "52998224725" }, { id: "99900000", nomeFantasia: "Nova empresa não selecionada" }] });
    if (url.pathname.endsWith("/colaboradores/")) {
     const unit = new Headers(init.headers).get("Unidade-ID"); assert.notEqual(unit, "99900000");
     if (failure && unit === "13852937") return new Response("private error details", { status: 503 });
@@ -38,9 +38,15 @@ test("actual employee handler discovers all units, imports only enabled units an
   await import("data:text/javascript;base64," + Buffer.from(output).toString("base64"));
   const request = (body = {}, method = "POST", auth = true) => handler(new Request("https://mapping-edge.example.invalid/functions/v1/sync-quark-employees", { method, headers: { ...(auth ? { Authorization: "Bearer fictional-user" } : {}), "Content-Type": "application/json" }, ...(method === "GET" ? {} : { body: JSON.stringify(body) }) }));
   assert.equal((await request({}, "GET", false)).status, 401);
-  role = "CONSULTA"; assert.equal((await request({ action: "save_mapping" })).status, 403); role = "RH";
+  role = "CONSULTA"; assert.equal((await request({ action: "save_mapping" })).status, 403);
+  assert.equal((await request({ action: "read_companies" })).status, 403); role = "RH";
   assert.equal((await (await request({}, "GET")).json()).mappingVersion, 1);
   assert.equal(calls.some(call => call.path.includes("quark_rh") || call.path.includes("colaboradores")), false);
+  const readStart = calls.length;
+  const catalog = await request({ action: "read_companies" });
+  assert.equal(catalog.status, 200);
+  assert.deepEqual((await catalog.json()).companies, [{ id: "9417839", name: "VNA NATAL", cnpj: "12345678000195" }]);
+  assert.deepEqual(calls.slice(readStart).map(call => call.path), ["/auth/v1/user", "/rest/v1/profiles", "/v1/unidades"]);
   assert.equal((await request({ action: "discover" })).status, 200); assert.equal(discovery.p_units.length, 3);
   assert.equal(calls.some(call => call.path.includes("colaboradores")), false);
   assert.equal((await request({ action: "save_mapping", kind: "unit", data: { unit: "13852937", target: "x", enabled: true }, actor: "forged" })).status, 200);

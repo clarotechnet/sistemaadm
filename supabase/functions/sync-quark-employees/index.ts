@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.114.0";
 import { parseQuarkEmployeeDate } from "./date-utils.ts";
 import { quarkEmployeeRegistration } from "./employee-registration.ts";
-import { collectQuarkPages, quarkUnits, resolveQuarkDuplicates } from "./catalog.ts";
+import { collectQuarkPages, quarkCompanyCatalog, quarkUnits, resolveQuarkDuplicates } from "./catalog.ts";
 import { createEmployeeQuarkRequester } from "./request.ts";
 
 const PROD_ORIGIN = "https://administrativo.clarotechnet.com.br";
@@ -132,7 +132,7 @@ Deno.serve(async (request: Request) => {
       if (error) throw error;
       return jsonResponse(request, { ok: true, ...asObject(data) });
     }
-    if (!["sync", "discover"].includes(action)) return jsonResponse(request, { error: "Ação inválida." }, 400);
+    if (!["sync", "discover", "read_companies"].includes(action)) return jsonResponse(request, { error: "Ação inválida." }, 400);
     if (!quarkToken) return jsonResponse(request, { error: "QUARK_AUTH_TOKEN não configurado no servidor." }, 503);
     if (action === "sync") {
       const { error: releaseError } = await admin.from("employee_sync_runs").update({ status: "ERROR", completed_at: new Date().toISOString(), error_message: "Consulta anterior interrompida." }).eq("status", "RUNNING").lt("started_at", new Date(Date.now() - 10 * 60000).toISOString());
@@ -142,8 +142,10 @@ Deno.serve(async (request: Request) => {
       runId = run.id;
     }
     const query = createEmployeeQuarkRequester({ base: quarkBaseUrl, token: quarkToken, deadline: Date.now() + 120000 });
-    const units = quarkUnits(await collectQuarkPages(params => query("/v1/unidades?" + params)));
-    if (!units.length) throw new Error("A API não retornou unidades. O cadastro foi preservado.");
+    const unitRows = await collectQuarkPages(params => query("/v1/unidades?" + params));
+    if (!unitRows.length) throw new Error("A API não retornou unidades. O cadastro foi preservado.");
+    if (action === "read_companies") return jsonResponse(request, { ok: true, companies: quarkCompanyCatalog(unitRows) });
+    const units = quarkUnits(unitRows);
     const { error: discoveryError } = await admin.rpc("discover_quark_rh_units", { p_units: units });
     if (discoveryError) throw discoveryError;
     if (action === "discover") return jsonResponse(request, { ok: true, units: units.length });

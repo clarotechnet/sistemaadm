@@ -313,6 +313,7 @@ export function MealBenefitModule() {
           <button className="button secondary" disabled={!run || !filtered.length || exporting || loading || !!quarkProgress} onClick={() => void exportReport("pdf")}><FileDown size={16} /> Exportar PDF</button>
           <button className="button secondary" disabled={!run || !filtered.length || exporting || loading || !!quarkProgress} onClick={() => void exportReport("xlsx")}><FileSpreadsheet size={16} /> Exportar Excel (.xlsx)</button>
         </div>
+        {tab === "period" && !run && !loading && <p className="meal-help" role="status">Use Atualizar pelo QuarkRH para salvar a primeira apuração do período e habilitar a consulta de benefício e afastamento.</p>}
         {tab === "period" && run && (filtered.length > 0 || quarkProgress || quarkMessage) && <div className="meal-quark-progress">
           <p className="meal-help" role="status">
             {quarkProgress

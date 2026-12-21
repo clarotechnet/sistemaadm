@@ -180,6 +180,7 @@ try {
     await completeV2(oldApprentice, apprenticePayload);
     await sql.unsafe('reset role');
     const beforeApprentices = await sql`select to_jsonb(r) snapshot from public.benefit_meal_rows r order by run_id`;
+    const [legacyVersionedRun] = await sql`select pg_get_functiondef('public.complete_benefit_meal_versioned_run(uuid,uuid,jsonb,jsonb,jsonb,jsonb)'::regprocedure) as definition`;
     await sql.unsafe(await readFile('supabase/migrations/20261119110433_benefit_meal_apprentices.sql', 'utf8'));
     assert.deepEqual(await sql`select to_jsonb(r) snapshot from public.benefit_meal_rows r order by run_id`, beforeApprentices);
 
@@ -318,6 +319,52 @@ try {
     assert.deepEqual(bulkCounts, { employees: 742, carried: 532, paid: 294 });
     await sql.unsafe('reset role; set local statement_timeout = 0; set local plan_cache_mode = auto');
     passed.push(`742-employee refresh carries 532 saved details across 11 prior versions within the 8-second database limit (${bulkElapsedMs} ms)`);
+
+    // Reproduce the installation with the old completion routine and the newer schedule constraint.
+    await sql.unsafe(legacyVersionedRun.definition);
+    const apprenticeEmployee = '44444444-4444-4444-8444-444444444444';
+    await sql`insert into public.employees values(${apprenticeEmployee},'Aprendiz de teste')`;
+    const getConstraint = () => sql`select conname,pg_get_constraintdef(oid) as definition from pg_constraint
+      where conrelid='public.benefit_meal_rows'::regclass and conname in ('benefit_meal_v2_consistency','benefit_meal_workdays_source_consistency') order by conname`;
+    const constraintsBeforeRepair = await getConstraint();
+    await sql.unsafe('set local role service_role');
+    const januaryRates = await getRates('2027-01');
+    const januaryRate = chooseRate(januaryRates,'NATAL','TECNICO');
+    const [januaryRun] = await sql`insert into public.benefit_meal_runs(period_start,period_end,benefit_month,queried_through,triggered_by,triggered_by_name,rate_version_ids)
+      values('2026-11-26','2026-12-25','2027-01-01','2026-12-21',${actor},'RH Teste',${januaryRates.map(rate=>rate.id)}::uuid[]) returning id`;
+    const januaryRegular = {...plannedBase,daily_value:Number(januaryRate.daily_value),rate_version_id:januaryRate.id,
+      calculation_notes:[...plannedBase.calculation_notes,'Período aberto']};
+    const januaryApprentice = {...januaryRegular,employee_id:apprenticeEmployee,employee_name:'Aprendiz de teste',cpf:'00000000003',
+      job_title:'Aprendiz Aux Adm',rate_group:'APRENDIZ',absence_days:0,deduction_days:0,daily_value:0,payable_days:0,amount_due:0,
+      calculation_status:'READY',calculation_notes:[],rate_version_id:null};
+    const januaryEvent = {...event,start_date:'2026-12-01',end_date:'2026-12-01'};
+    const januarySchedule = [{employee_id:employee,days:21},{employee_id:apprenticeEmployee,days:21}];
+    const completeJanuary = (rows=[januaryRegular,januaryApprentice]) => sql`select public.complete_benefit_meal_planned_run(
+      ${januaryRun.id},${actor},${sql.json(rows)},${sql.json([januaryEvent])},'[]','[]',${sql.json(januarySchedule)},1)`;
+    await checkpoint('legacy_open_january', () => completeJanuary(), /Período aberto/);
+    assert.equal((await sql`select count(*)::int as n from public.benefit_meal_rows where run_id=${januaryRun.id}`)[0].n,0);
+
+    await sql.unsafe('reset role');
+    await sql.unsafe(await readFile('supabase/migrations/20261221173941_repair_benefit_meal_open_period.sql','utf8'));
+    assert.deepEqual(await getConstraint(),constraintsBeforeRepair);
+    await sql.unsafe('set local role service_role');
+    await checkpoint('open_january_payment', () => completeJanuary([
+      {...januaryRegular,calculation_status:'READY',calculation_notes:[],planned_work_days:21,payable_days:20,amount_due:540},
+      januaryApprentice,
+    ]), /Período aberto/);
+    await completeJanuary();
+    assert.deepEqual((await sql`select status,employee_count,schedule_revision from public.benefit_meal_runs where id=${januaryRun.id}`)[0],
+      {status:'PARTIAL',employee_count:2,schedule_revision:1});
+    const januarySaved = await sql`select rate_group,planned_work_days::int as planned,schedule_work_days as scheduled,
+        calculation_status,amount_due::float8 as amount from public.benefit_meal_rows where run_id=${januaryRun.id} order by rate_group`;
+    assert.deepEqual([...januarySaved], [
+      {rate_group:'APRENDIZ',planned:null,scheduled:null,calculation_status:'READY',amount:0},
+      {rate_group:'TECNICO',planned:21,scheduled:21,calculation_status:'PENDING',amount:null},
+    ]);
+    await sql.unsafe('reset role; set local role authenticated');
+    await checkpoint('repaired_browser_complete', () => completeV2(januaryRun.id), /permission denied/);
+    await sql.unsafe('reset role');
+    passed.push('repair accepts January partial coverage with apprentice-zero and saved January schedule days, preserving constraints and blocking early payments');
 
     await sql`delete from public.employees where id=${employee}`;
     const [historical] = await sql`select employee_name,employee_id,snapshot_employee_id from public.benefit_meal_rows where run_id=${first}`;

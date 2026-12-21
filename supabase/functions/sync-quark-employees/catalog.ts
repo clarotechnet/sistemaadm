@@ -1,6 +1,7 @@
 export type QuarkObject = Record<string, unknown>;
 export const quarkObject = (value: unknown): QuarkObject => value && typeof value === "object" && !Array.isArray(value) ? value as QuarkObject : {};
 const text = (value: unknown) => typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+const unitId = (row: QuarkObject) => text(row.id ?? row.unidadeId ?? row.unidade_id);
 export function quarkList(value: unknown): QuarkObject[] {
   if (Array.isArray(value)) {
     if (value.some(row => !row || typeof row !== "object" || Array.isArray(row))) throw new Error("QuarkRH retornou registros inválidos.");
@@ -18,13 +19,21 @@ export function quarkList(value: unknown): QuarkObject[] {
 export function quarkUnits(rows: QuarkObject[]) {
   const units = new Map<string, { id: string; name: string; city: string }>();
   for (const row of rows) {
-    const id = text(row.id ?? row.unidadeId ?? row.unidade_id);
+    const id = unitId(row);
     if (!/^\d+$/.test(id)) throw new Error("Unidade QuarkRH com identificador inválido.");
     const name = [row.nomeFantasia, row.razaoSocial, row.nome, row.denominacao, row.descricao, row.sigla].map(text).find(Boolean) || id;
     const address = quarkObject(row.endereco), city = row.cidade ?? row.municipio ?? address.cidade ?? address.municipio;
     units.set(id, { id, name, city: typeof city === "string" ? city.trim() : text(quarkObject(city).nome ?? quarkObject(city).denominacao) });
   }
   return [...units.values()];
+}
+
+export function quarkCompanyCatalog(rows: QuarkObject[]) {
+  const documents = new Map(rows.map(row => [unitId(row), text(row.cpfCnpj).toUpperCase().replace(/[.\s/-]/g, "")]));
+  return quarkUnits(rows).flatMap(({ id, name }) => {
+    const cnpj = documents.get(id);
+    return cnpj && /^[A-Z0-9]{12}\d{2}$/.test(cnpj) ? [{ id, name, cnpj }] : [];
+  });
 }
 export async function collectQuarkPages(request: (query: string) => Promise<unknown>) {
   const rows: QuarkObject[] = [], seen = new Set<string>();
