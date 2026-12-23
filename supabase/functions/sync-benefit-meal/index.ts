@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.114.0";
-import { buildMealRows, maxMealPlannedDays, mealPeriod, mealQuarkDetailsPending, mealToday, MEAL_QUARK_BATCH_SIZE, type MealCoverage, type MealEmployee, type MealEvent, type MealQuarkDetails } from "../_shared/meal-domain.ts";
+import { buildMealRows, isMealDate, maxMealPlannedDays, mealPeriod, mealQuarkDetailsPending, mealToday, MEAL_QUARK_BATCH_SIZE, type MealCoverage, type MealEmployee, type MealEvent, type MealQuarkDetails } from "../_shared/meal-domain.ts";
 import { lookupMealQuarkDetails } from "./details.ts";
 import { createMealRequester, fetchMealUnit } from "./quark.ts";
 import { isMealMonth, type MealRateVersion } from "../_shared/meal-policy.ts";
@@ -128,28 +128,45 @@ Deno.serve(async (request: Request) => {
       return reply(request, { error: message }, 503);
     }
   }
-  if (body.action && body.action !== "sync") return reply(request, { error: "Ação inválida." }, 400);
+  const action = body.action || "sync";
+  if (action !== "sync" && action !== "close_early" && action !== "reopen") return reply(request, { error: "Ação inválida." }, 400);
   if (!token) return reply(request, { error: "Integração QuarkRH não configurada." }, 503);
+  const today = mealToday();
   let period;
   try {
     period = mealPeriod(String(body.start ?? ""), String(body.end ?? ""));
-    if (period.start > mealToday()) throw new Error("O período selecionado ainda não começou.");
+    if (period.start > today) throw new Error("O período selecionado ainda não começou.");
   } catch (error) { return reply(request, { error: error instanceof Error ? error.message : "Período inválido." }, 400); }
   const retryFrom = body.retryFrom;
-  if (retryFrom !== undefined && (typeof retryFrom !== "string" || !uuid.test(retryFrom))) {
+  if (retryFrom !== undefined && (action !== "sync" || typeof retryFrom !== "string" || !uuid.test(retryFrom))) {
     return reply(request, { error: "Selecione uma consulta parcial válida para continuar." }, 400);
   }
-  let through = period.end < mealToday() ? period.end : mealToday();
+  const requestedCutoff = typeof body.closeThrough === "string" ? body.closeThrough : "";
+  if (action === "close_early" && (!isMealDate(requestedCutoff) || requestedCutoff < period.start || requestedCutoff >= period.end || requestedCutoff > today)) {
+    return reply(request, { error: "Escolha uma data de corte entre o início do período e hoje, anterior ao fechamento normal." }, 400);
+  }
+  let through = period.end < today ? period.end : today;
+  let earlyClosed = false;
   let runId: string | null = null;
   try {
     const benefitMonth = period.benefitMonth + "-01";
+    const latestSavedRun = () => admin.from("benefit_meal_runs").select("id,status,queried_through,coverage,early_closed")
+      .eq("period_start", period.start).eq("period_end", period.end).eq("benefit_month", benefitMonth)
+      .in("status", ["SUCCESS", "PARTIAL"]).order("started_at", { ascending: false }).order("id").limit(1).maybeSingle();
+    const { data: prior, error: priorError } = await latestSavedRun();
+    if (priorError) throw priorError;
+    if (action === "close_early") {
+      through = requestedCutoff;
+      earlyClosed = true;
+    } else if (action === "reopen") {
+      if (!prior?.early_closed) return reply(request, { error: "O fechamento mudou. Recarregue a última consulta." }, 409);
+    } else if (prior?.early_closed) {
+      through = prior.queried_through;
+      earlyClosed = true;
+    }
     const priorCoverage = new Map<string, MealCoverage>();
     const priorEvents = new Map<string, MealEvent[]>();
     if (retryFrom) {
-      const { data: prior, error } = await admin.from("benefit_meal_runs").select("id,status,queried_through,coverage")
-        .eq("period_start", period.start).eq("period_end", period.end).eq("benefit_month", benefitMonth)
-        .in("status", ["SUCCESS", "PARTIAL"]).order("started_at", { ascending: false }).order("id").limit(1).maybeSingle();
-      if (error) throw error;
       if (prior?.id !== retryFrom || prior.status !== "PARTIAL") {
         return reply(request, { error: "A apuração mudou. Recarregue a última consulta antes de tentar novamente." }, 409);
       }
@@ -208,16 +225,12 @@ Deno.serve(async (request: Request) => {
     // Interrupted attempts never block a period permanently or replace old snapshots.
     const { error: cleanupError } = await admin.from("benefit_meal_runs").update({ status: "ERROR", completed_at: new Date().toISOString(), error_message: "Consulta anterior interrompida antes da conclusão." }).eq("status", "RUNNING").lt("started_at", new Date(Date.now() - 10 * 60000).toISOString());
     if (cleanupError) throw cleanupError;
-    const { data: run, error: runError } = await admin.from("benefit_meal_runs").insert({ period_start: period.start, period_end: period.end, benefit_month: benefitMonth, queried_through: through, triggered_by: user.id, triggered_by_name: profile.full_name, rate_version_ids: rates.map(rate => rate.id) }).select("id").single();
+    const { data: run, error: runError } = await admin.from("benefit_meal_runs").insert({ period_start: period.start, period_end: period.end, benefit_month: benefitMonth, queried_through: through, early_closed: earlyClosed, triggered_by: user.id, triggered_by_name: profile.full_name, rate_version_ids: rates.map(rate => rate.id) }).select("id").single();
     if (runError) throw new Error(runError.code === "23505" ? "Já existe uma consulta em andamento para este período. Aguarde." : runError.message);
     runId = run.id;
-    if (retryFrom) {
-      const latest = await admin.from("benefit_meal_runs").select("id")
-        .eq("period_start", period.start).eq("period_end", period.end).eq("benefit_month", benefitMonth)
-        .in("status", ["SUCCESS", "PARTIAL"]).order("started_at", { ascending: false }).order("id").limit(1).maybeSingle();
-      if (latest.error) throw latest.error;
-      if (latest.data?.id !== retryFrom) throw new Error("A apuração mudou. Recarregue a última consulta antes de continuar.");
-    }
+    const latest = await latestSavedRun();
+    if (latest.error) throw latest.error;
+    if (latest.data?.id !== prior?.id) throw new Error("A apuração mudou. Recarregue a última consulta antes de continuar.");
     const byUnit = new Map<string, Map<string, string>>();
     for (const employee of employees) if (employee.external_id && employee.external_unit_id) {
       const map = byUnit.get(employee.external_unit_id) ?? new Map<string, string>();
@@ -234,15 +247,15 @@ Deno.serve(async (request: Request) => {
       }));
     }
     const events = results.flatMap(result => result.events), coverage = results.map(result => result.coverage);
-    const rows = buildMealRows(employees, events, coverage, { start: period.start, end: through }, { periodEnd: period.end, rates, benefitMonth: period.benefitMonth });
+    const rows = buildMealRows(employees, events, coverage, { start: period.start, end: through }, { periodEnd: earlyClosed ? through : period.end, rates, benefitMonth: period.benefitMonth });
     const warnings = results.flatMap(result => result.coverage.issues.map(message => `Unidade ${result.coverage.unit_id}: ${message}`));
-    if (through < period.end) warnings.unshift(`Período ainda aberto: ocorrências consultadas somente até ${through.split("-").reverse().join("/")}.`);
+    if (!earlyClosed && through < period.end) warnings.unshift(`Período ainda aberto: ocorrências consultadas somente até ${through.split("-").reverse().join("/")}.`);
     const { error: saveError } = await admin.rpc("complete_benefit_meal_planned_run", {
       p_run_id: runId, p_actor: user.id, p_rows: rows, p_events: events, p_coverage: coverage, p_warnings: warnings,
       p_schedule_days: scheduledDays, p_schedule_revision: schedule?.revision ?? null,
     });
     if (saveError) throw saveError;
-    return reply(request, { ok: true, runId, rows: rows.length });
+    return reply(request, { ok: true, runId, rows: rows.length, earlyClosed, queriedThrough: through });
   } catch (error) {
     const failure = error as { code?: string; message?: string } | null;
     const message = failure?.code === "PGRST202" ? "Instale as atualizações de Vale Alimentação no banco RH. A consulta anterior foi preservada." : error instanceof Error ? error.message : failure?.message || "Não foi possível concluir a atualização.";

@@ -1,10 +1,10 @@
 import { MEAL_OPEN_PERIOD_NOTE, type MealPeriod, type MealRow } from "../../../supabase/functions/_shared/meal-domain";
 import type { MealRun } from "../../services/benefit-meal";
 
-type MealPreviewRun = Pick<MealRun, "period_end" | "queried_through">;
+type MealPreviewRun = Pick<MealRun, "period_end" | "queried_through" | "early_closed">;
 
 export function isMealPreviewRun(run: MealPreviewRun | null | undefined) {
-  return Boolean(run && run.queried_through < run.period_end);
+  return Boolean(run && !run.early_closed && run.queried_through < run.period_end);
 }
 
 export function mealPreviewWindow(period: MealPeriod, today: string, run: MealPreviewRun | null) {

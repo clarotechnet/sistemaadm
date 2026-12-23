@@ -29,8 +29,14 @@ type BaseDraft={id?:string;employeeName:string;cpf:string;company:string;city:st
 const emptyDraft:BaseDraft={employeeName:"",cpf:"",company:"",city:"",bank:"MENTORE",baseValue:"",notes:"",activeMode:"QUARK"};
 const hasPaymentDifference=(item:AggregationMonthlyRecord)=>Math.abs(item.baseValue-item.amountDue)>0.005;
 
-export function BenefitsPage({onImport,shortcut,reviewMonth}:{onImport?:()=>void;shortcut?:BenefitsShortcut;reviewMonth?:string}={}){
-  const[tool,setTool]=useState<BenefitTool>(shortcut??"aggregation");
+export function BenefitsPage({onImport,shortcut,reviewMonth,reviewRequest=0,active=true}:{onImport?:()=>void;shortcut?:BenefitsShortcut;reviewMonth?:string;reviewRequest?:number;active?:boolean}={}){
+  const[selection,setSelection]=useState<{tool:BenefitTool;request:number}>({tool:shortcut??"aggregation",request:reviewRequest});
+  const[mealVisited,setMealVisited]=useState(false);
+  const tool=selection.request===reviewRequest?selection.tool:shortcut??selection.tool;
+  const setTool=(next:BenefitTool)=>{
+    setSelection({tool:next,request:reviewRequest});
+    if(next==="meal")setMealVisited(true);
+  };
   const isPlan=tool==="health"||tool==="dental";
   return <div className="stack-gap">
     <div className="page-heading compact"><div><h2>Benefícios</h2><p>Cadastros, fechamentos e conferências dos benefícios.</p></div>{isPlan&&<PayrollMonthPicker/>}</div>
@@ -40,13 +46,13 @@ export function BenefitsPage({onImport,shortcut,reviewMonth}:{onImport?:()=>void
       <button className={tool==="health"?"active":""} aria-pressed={tool==="health"} onClick={()=>setTool("health")}><HeartPulse size={18}/><span><strong>Plano de Saúde</strong><small>Conferência com a folha importada</small></span></button>
       <button className={tool==="dental"?"active":""} aria-pressed={tool==="dental"} onClick={()=>setTool("dental")}><Stethoscope size={18}/><span><strong>Plano Odontológico</strong><small>Conferência com a folha importada</small></span></button>
     </div>
-    {tool==="aggregation"&&<AggregationModule review={shortcut==="aggregation"} initialMonth={reviewMonth}/>}
-    {tool==="meal"&&<MealBenefitModule/>}
-    {isPlan&&<PlanBenefitModule key={tool} kind={tool} onImport={onImport} initialMonthly={shortcut===tool}/>}
+    {tool==="aggregation"&&<AggregationModule key={reviewRequest} active={active} review={shortcut==="aggregation"} initialMonth={reviewMonth}/>}
+    {mealVisited&&<div hidden={tool!=="meal"}><MealBenefitModule active={active&&tool==="meal"}/></div>}
+    {isPlan&&<PlanBenefitModule key={`${tool}:${reviewRequest}`} kind={tool} onImport={onImport} initialMonthly={shortcut===tool}/>}
   </div>;
 }
 
-function AggregationModule({review,initialMonth}:{review:boolean;initialMonth?:string}){
+function AggregationModule({review,initialMonth,active}:{review:boolean;initialMonth?:string;active:boolean}){
   const app=useApp();
   const[tab,setTab]=useState<AggregationTab>(review?"monthly":"base");
   const[base,setBase]=useState<AggregationBaseRecord[]>([]);
@@ -298,7 +304,7 @@ function AggregationModule({review,initialMonth}:{review:boolean;initialMonth?:s
         <button className="button secondary" onClick={()=>{setQuery("");setCompany("TODAS");setCity("TODAS");setDifferenceOnly(false);}}>Limpar filtros</button>
       </div>}
       {tab==="base"?<BaseTable rows={filtered} loading={loading} maskCpf={app.settings.maskCpf} onEdit={startEdit}/>:monthlyView?
-        <MonthlyTable key={`${competence}:${syncRevision}`} rows={filteredMonthly} maskCpf={app.settings.maskCpf} differenceOnly={effectiveDifferenceOnly} syncing={workInProgress} approved={Boolean(approved)} onSaved={reloadMonthly}/>:
+        <MonthlyTable key={`${competence}:${syncRevision}`} rows={filteredMonthly} maskCpf={app.settings.maskCpf} differenceOnly={effectiveDifferenceOnly} syncing={workInProgress} approved={Boolean(approved)} onSaved={reloadMonthly} active={active}/>:
         <div className="table-empty" role={monthlyError?"alert":"status"}>{monthlyError||"Carregando apuração do mês…"}
           {monthlyError&&<button className="button secondary" onClick={()=>void reloadMonthly()}>Recarregar apuração</button>}
         </div>}
@@ -318,13 +324,14 @@ function BaseTable({rows,loading,maskCpf,onEdit}:{rows:AggregationBaseRecord[];l
   </tbody></table>{!rows.length&&<div className="table-empty">Nenhum agregado corresponde aos filtros aplicados.</div>}</div>;
 }
 
-function MonthlyTable({ rows, maskCpf, differenceOnly, syncing, approved, onSaved }: {
+function MonthlyTable({ rows, maskCpf, differenceOnly, syncing, approved, onSaved, active }: {
   rows: AggregationMonthlyRecord[];
   maskCpf: boolean;
   differenceOnly: boolean;
   syncing: boolean;
   approved: boolean;
   onSaved: () => Promise<void>;
+  active: boolean;
 }) {
   const app = useApp();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -426,7 +433,7 @@ function MonthlyTable({ rows, maskCpf, differenceOnly, syncing, approved, onSave
       </table>
       {!rows.length && <div className="table-empty">{differenceOnly ? "Nenhum colaborador com diferença entre Valor base e Valor a receber nos filtros atuais." : "Nenhum fechamento salvo para esta competência. Clique em “Atualizar pelo QuarkRH”."}</div>}
     </div>
-    {dialog && <AggregationMaintenanceDialog request={dialog} onConfirm={confirmAdjustment} onClose={() => {
+    {active && dialog && <AggregationMaintenanceDialog request={dialog} onConfirm={confirmAdjustment} onClose={() => {
       if (dialog.kind === "confirm") clearDraft(dialog.item.id);
       setDialog(null);
     }} />}

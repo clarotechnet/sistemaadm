@@ -1,15 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ChevronLeft, ChevronRight, FileDown, FileSpreadsheet, History, RefreshCw, Search, X } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, FileDown, FileSpreadsheet, History, LockKeyhole, RefreshCw, Search, X } from "lucide-react";
 import { applyMealApprenticeRule, applyMealManualDays, canEditMealDays, defaultMealPeriod, mealCalculationNote, mealDailyRate, mealGroupLabels, mealPeriod, mealPeriodForBenefitMonth, mealPlannedDaysLabel, mealPlannedDaysSourceLabel, mealQuarkDetailsPending, mealQuarkLabels, mealQuarkValues, mealToday, mealUnitNeedsRetry, MEAL_QUARK_BATCH_SIZE, normalizeMealText, type MealEvent, type MealPeriod, type MealRow } from "../../../supabase/functions/_shared/meal-domain";
 import { isMealMonth, type MealRateVersion } from "../../../supabase/functions/_shared/meal-policy";
 import { listMealRates } from "../../../src/services/meal-rates";
-import { consultMealQuarkDetails, currentMealEmployees, listMealEmployeeEvents, listMealRows, listMealRuns, listMealWorkdayOverrides, saveMealWorkdayOverride, syncMealPeriod, type MealRun } from "../../../src/services/benefit-meal";
+import { consultMealQuarkDetails, currentMealEmployees, listMealEvents, listMealRows, listMealRuns, listMealWorkdayOverrides, saveMealWorkdayOverride, syncMealPeriod, type MealRun, type MealSyncOptions } from "../../../src/services/benefit-meal";
 import { exportMealReport } from "../../../src/services/benefit-meal-export";
 import { isMealPreviewRun, mealPaymentDisplay, mealPaymentSummary, mealPreviewWindow } from "../../../src/modules/benefits/meal-preview";
 import { formatCpf } from "../../../src/utils/cpf";
-import { MetricCard, StatusBadge } from "../components/Common";
+import { ConfirmationModal, MetricCard, StatusBadge } from "../components/Common";
 import { MultiSelectFilter } from "../components/MultiSelectFilter";
 import { MonthPicker } from "../components/MonthPicker";
 import { useApp } from "../state/AppContext";
@@ -20,11 +20,14 @@ import "./meal-benefit.css";
 const dateLabel = (value: string) => value.split("-").reverse().join("/");
 const monthLabel = (value: string) => value.slice(0, 7).split("-").reverse().join("/");
 const timeLabel = (value: string | null) => value ? new Date(value).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" }) : "Em andamento";
-const runLabel = (run: MealRun) => run.status === "SUCCESS" ? "Consulta concluída" : run.status === "PARTIAL" ? "Consulta parcial" : run.status === "ERROR" ? "Falha na consulta" : "Em andamento";
+const runLabel = (run: MealRun) => {
+  const status = run.status === "SUCCESS" ? "Consulta concluída" : run.status === "PARTIAL" ? "Consulta parcial" : run.status === "ERROR" ? "Falha na consulta" : "Em andamento";
+  return run.early_closed && ["SUCCESS", "PARTIAL"].includes(run.status) ? `Fechamento antecipado até ${dateLabel(run.queried_through)} · ${status}` : status;
+};
 const countLabel = (value: number | null) => value === null ? "Não consultado" : String(value);
 const situationOptions = [{ value: "ATIVO", label: "Ativos" }, { value: "DESLIGADO", label: "Desligados" }];
 const currency = (value: number) => value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-const pendingReason = (row: MealRow) => row.calculation_version == null ? "Consulta anterior às regras atuais" : row.issues.length ? "Conferir ocorrências" : row.daily_value === null ? "Regra a definir" : row.planned_work_days === null ? "Dias de trabalho a definir" : "Aguardando fechamento / conferência";
+const pendingReason = (row: MealRow) => row.calculation_version == null ? "Consulta anterior às regras atuais" : row.overlap_days ? `${row.overlap_days} dia(s) com falta e atestado` : row.issues.length ? "Conferir ocorrências" : row.daily_value === null ? "Regra a definir" : row.planned_work_days === null ? "Dias de trabalho a definir" : "Aguardando fechamento / conferência";
 const roleKey = (row: MealRow) => JSON.stringify([String(row.department ?? "").trim(), String(row.job_title ?? "").trim()]);
 type LoadedMealRun = { run: MealRun; rows: MealRow[]; revision: number };
 const roleLabel = (value: string) => {
@@ -36,7 +39,7 @@ function quarkFilterOptions(labels: string[], selected: string[]) {
   return [...unique.values()].sort((a, b) => a.localeCompare(b, "pt-BR")).map(label => ({ value: label, label }));
 }
 
-function MealPreviewNotice({ period, preview, run, open, canUpdate, onOpen, onClose, onUpdate }: {
+function MealPreviewNotice({ period, preview, run, open, canUpdate, onOpen, onClose, onUpdate, onEarlyClose }: {
   period: MealPeriod;
   preview: NonNullable<ReturnType<typeof mealPreviewWindow>>;
   run: MealRun | null;
@@ -45,6 +48,7 @@ function MealPreviewNotice({ period, preview, run, open, canUpdate, onOpen, onCl
   onOpen: () => void;
   onClose: () => void;
   onUpdate: () => void;
+  onEarlyClose?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -84,6 +88,7 @@ function MealPreviewNotice({ period, preview, run, open, canUpdate, onOpen, onCl
         {run?.status === "PARTIAL" && <p className="meal-warning">Há consultas pendentes. A prévia considera somente os funcionários com os dados completos.</p>}
         <div className="form-actions">
           <button type="button" className="button secondary" onClick={onClose}>{run ? "Ver prévia salva" : "Ver período"}</button>
+          {onEarlyClose && <button type="button" className="button secondary" disabled={!canUpdate} onClick={() => { onClose(); onEarlyClose(); }}>Fechar antecipadamente</button>}
           <button type="button" className="button primary" disabled={!canUpdate} onClick={() => { onClose(); onUpdate(); }}><RefreshCw size={16} />Atualizar até {dateLabel(preview.updateThrough)}</button>
         </div>
       </div>
@@ -91,12 +96,33 @@ function MealPreviewNotice({ period, preview, run, open, canUpdate, onOpen, onCl
   </>;
 }
 
-export function MealBenefitModule() {
+function MealEarlyCloseDialog({ period, today, onClose, onConfirm }: { period: MealPeriod; today: string; onClose: () => void; onConfirm: (through: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [through, setThrough] = useState(today);
+  const valid = through >= period.start && through < period.end && through <= today;
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  return <dialog ref={dialog} className="meal-preview-dialog" aria-labelledby="meal-early-close-title" onCancel={event => { event.preventDefault(); onClose(); }}>
+    <div className="section-header"><div><h3 id="meal-early-close-title">Fechar Vale Alimentação antecipadamente</h3><p>Benefício de {monthLabel(period.benefitMonth)}</p></div><button type="button" className="icon-plain" aria-label="Fechar confirmação" onClick={onClose}><X size={18}/></button></div>
+    <form className="meal-preview-dialog-body" onSubmit={event => { event.preventDefault(); if (valid) onConfirm(through); }}>
+      <label className="field"><span>Data de corte do fechamento</span><input type="date" value={through} min={period.start} max={today} required onChange={event => setThrough(event.target.value)}/></label>
+      <p>O período normal termina em {dateLabel(period.end)}. O QuarkRH será consultado de {dateLabel(period.start)} até {valid ? dateLabel(through) : "a data escolhida"}, e os valores disponíveis serão calculados e salvos no histórico como fechamento antecipado.</p>
+      <p className="meal-warning">Ocorrências após a data de corte ficam fora deste fechamento. Funcionários que ainda exigem conferência continuam pendentes.</p>
+      <div className="form-actions"><button type="button" className="button secondary" onClick={onClose}>Cancelar</button><button type="submit" className="button primary" disabled={!valid}><LockKeyhole size={16}/> Confirmar fechamento</button></div>
+    </form>
+  </dialog>;
+}
+
+export function MealBenefitModule({ active = true }: { active?: boolean } = {}) {
   const app = useApp();
   const initial = useMemo(() => defaultMealPeriod(), []);
   const [start, setStart] = useState(initial.start), [end, setEnd] = useState(initial.end);
   const [today, setToday] = useState(() => mealToday());
   const [previewNotice, setPreviewNotice] = useState<{ period: string; open: boolean } | null>(null);
+  const [closingAction, setClosingAction] = useState<"early" | "reopen" | null>(null);
   const [tab, setTab] = useState<"period" | "history">("period");
   const [run, setRun] = useState<MealRun | null>(null), [attempt, setAttempt] = useState<MealRun | null>(null);
   const [lastComplete,setLastComplete]=useState<MealRun|null>(null);
@@ -123,6 +149,8 @@ export function MealBenefitModule() {
   const benefitMonth = period && isMealMonth(period.benefitMonth) ? period.benefitMonth : "";
   const periodLocked = syncing || !!quarkProgress;
   const viewingDifferentPeriod = Boolean(run && (run.period_start !== start || run.period_end !== end));
+  const earlyClosed = tab === "period" && !viewingDifferentPeriod && Boolean(run?.early_closed);
+  const canCloseEarly = tab === "period" && period !== null && period.start <= today && today < period.end && !viewingDifferentPeriod;
   const previewWindow = tab === "period" && period && !viewingDifferentPeriod ? mealPreviewWindow(period, today, run) : null;
   const previewRun = previewWindow && isMealPreviewRun(run) ? run : null;
   const previewKey = `${start}/${end}`;
@@ -158,6 +186,7 @@ export function MealBenefitModule() {
     let valid = false; try { mealPeriod(nextStart, nextEnd); valid = true; } catch { /* Validation is displayed beside the period. */ }
     setLoading(valid); setBackendReady(false); setError(""); setRun(null); setAttempt(null); setLastComplete(null); setRows([]); setDetail(null); setQuarkMessage("");
     setWorkdayOverrides(null);
+    setClosingAction(null);
   }
   function selectBenefitMonth(value: string) {
     if (!isMealMonth(value)) return;
@@ -176,13 +205,13 @@ export function MealBenefitModule() {
     return () => { historyRevision.current += 1; };
   }, [tab]);
   useEffect(() => {
-    if (!detail || !run) return;
-    let active = true;
-    void listMealEmployeeEvents(run.id, detail.employee_id).then(data => { if (active) setEvents(data); }).catch(caught => { if (active) setEventError(caught instanceof Error ? caught.message : "Não foi possível carregar as ocorrências."); });
+    if (!active || !detail || !run) return;
+    let current = true;
+    void listMealEvents(run.id, detail.employee_id).then(data => { if (current) setEvents(data); }).catch(caught => { if (current) setEventError(caught instanceof Error ? caught.message : "Não foi possível carregar as ocorrências."); });
     const close = (event: KeyboardEvent) => { if (event.key === "Escape") setDetail(null); };
     window.addEventListener("keydown", close);
-    return () => { active = false; window.removeEventListener("keydown", close); };
-  }, [detail, run]);
+    return () => { current = false; window.removeEventListener("keydown", close); };
+  }, [active, detail, run]);
 
   
   const companies = useMemo(() => [...new Set(rows.map(row => row.company))].sort(), [rows]);
@@ -234,21 +263,23 @@ export function MealBenefitModule() {
     });
   }
 
-  async function sync(retryFrom?:string) {
+  async function sync(options: MealSyncOptions = {}) {
     if (!period || !backendReady || syncLock.current || quarkRequest.current) return;
     const initialRevision = revision.current;
     syncLock.current = true; setSyncing(true);
-    setPhase(retryFrom ? "Consultando unidades pendentes..." : "Consultando faltas e atestados...");
+    setPhase(options.retryFrom ? "Consultando unidades pendentes..." : "Consultando faltas e atestados...");
     setPreviewNotice({ period: previewKey, open: false });
+    setClosingAction(null);
     let saved: LoadedMealRun | null = null;
     try {
-      const result = await syncMealPeriod(period, setPhase, retryFrom);
-      app.addAudit({ operation: "Atualizou Vale Alimentação pelo QuarkRH", module: "Benefícios", result: `${dateLabel(period.start)} a ${dateLabel(period.end)}; benefício ${monthLabel(period.benefitMonth)}; ${result.rows} funcionário(s). Valores diários e pendências de cálculo salvos na versão.`, status: "SUCESSO", processedCount: result.rows });
+      const result = await syncMealPeriod(period, setPhase, options);
+      const operation = options.closeThrough ? "Fechou Vale Alimentação antecipadamente" : options.reopen ? "Retomou o período normal do Vale Alimentação" : "Atualizou Vale Alimentação pelo QuarkRH";
+      app.addAudit({ operation, module: "Benefícios", result: `${dateLabel(period.start)} a ${dateLabel(period.end)} · benefício ${monthLabel(period.benefitMonth)} · ${result.rows} funcionário(s). ${result.queriedThrough ? `Dados até ${dateLabel(result.queriedThrough)}. ` : ""}Valores diários e pendências de cálculo salvos na versão.`, status: "SUCESSO", processedCount: result.rows });
       if (initialRevision !== revision.current) return;
       setTab("period");
       const loaded = await reload(result.runId);
       if (loaded?.run.id === result.runId && loaded.revision === revision.current) saved = loaded;
-      app.toast("success", "Apuração salva no histórico", saved?.rows.some(mealQuarkDetailsPending)
+      app.toast("success", saved?.run.early_closed ? "Fechamento antecipado salvo" : "Apuração salva no histórico", saved?.rows.some(mealQuarkDetailsPending)
         ? "Iniciando a consulta de benefícios e afastamentos pendentes."
         : "Confira a cobertura e as pendências antes de usar os dados.");
     } catch (caught) { app.toast("error", "Não foi possível atualizar o Vale Alimentação", caught instanceof Error ? caught.message : undefined); }
@@ -354,7 +385,8 @@ export function MealBenefitModule() {
           navigationLabels={["Mês anterior do benefício", "Próximo mês do benefício"]} />
         <label className="field"><span>Início das ocorrências</span><input type="date" value={start} disabled={periodLocked} onChange={event => { prepareLoad(event.target.value, end); setStart(event.target.value); }} /></label>
         <label className="field"><span>Fim das ocorrências</span><input type="date" value={end} disabled={periodLocked} onChange={event => { prepareLoad(start, event.target.value); setEnd(event.target.value); }} /></label>
-        <button type="button" className="button primary" disabled={periodLocked || loading || !period || !backendReady} onClick={() => void sync()}><RefreshCw size={16} className={periodLocked ? "spin" : ""} />{syncing ? phase : quarkProgress ? "Consultando detalhes..." : "Atualizar pelo QuarkRH"}</button>
+        <button type="button" className="button primary" disabled={periodLocked || loading || !period || !backendReady} onClick={() => void sync()}><RefreshCw size={16} className={periodLocked ? "spin" : ""} />{syncing ? phase : quarkProgress ? "Consultando detalhes..." : earlyClosed ? "Atualizar fechamento" : "Atualizar pelo QuarkRH"}</button>
+        {canCloseEarly && <button type="button" className="button secondary" disabled={!canUpdatePreview} onClick={() => setClosingAction("early")}><LockKeyhole size={16}/>{earlyClosed ? "Alterar data de corte" : "Fechar antecipadamente"}</button>}
       </div>
       <p className="meal-help">Ao ajustar as datas, o benefício segue o mês seguinte ao fim do período. A atualização apura as ocorrências e consulta os detalhes pendentes de todos os funcionários.</p>
       {quarkProgress && <div className="meal-update-progress">
@@ -371,10 +403,17 @@ export function MealBenefitModule() {
       </div>}
     </section>
     {period && previewWindow && !loading && <MealPreviewNotice period={period} preview={previewWindow} run={run}
-      open={canUpdatePreview && previewNoticeOpen} canUpdate={canUpdatePreview}
-      onOpen={() => setPreviewNotice({ period: previewKey, open: true })} onClose={() => setPreviewNotice({ period: previewKey, open: false })} onUpdate={() => void sync()} />}
+      open={active && canUpdatePreview && previewNoticeOpen && closingAction === null} canUpdate={canUpdatePreview}
+      onOpen={() => setPreviewNotice({ period: previewKey, open: true })} onClose={() => setPreviewNotice({ period: previewKey, open: false })} onUpdate={() => void sync()}
+      onEarlyClose={canCloseEarly ? () => setClosingAction("early") : undefined} />}
+    {earlyClosed && run && <section className="meal-preview-notice" aria-label="Fechamento antecipado">
+      <LockKeyhole size={20} aria-hidden="true"/><div><strong>Fechamento antecipado · ocorrências até {dateLabel(run.queried_through)}</strong><p>Período normal até {dateLabel(run.period_end)}. Salvo em {timeLabel(run.completed_at)} por {run.triggered_by_name}. A atualização do fechamento mantém a data de corte.</p></div>
+      <button type="button" className="button secondary" disabled={!canUpdatePreview} onClick={() => setClosingAction("reopen")}>Retomar período normal</button>
+    </section>}
+    {active && period && canCloseEarly && closingAction === "early" && <MealEarlyCloseDialog period={period} today={today} onClose={() => setClosingAction(null)} onConfirm={through => void sync({ closeThrough: through })}/>}
+    <ConfirmationModal open={active && closingAction === "reopen" && earlyClosed} title="Retomar período normal" description="Uma nova apuração será consultada até a data atual ou o fim do período normal. O fechamento antecipado ficará salvo no histórico." confirmLabel="Retomar e atualizar" onConfirm={() => void sync({ reopen: true })} onClose={() => setClosingAction(null)}/>
     {tab === "period" && period && <MealRatePanel month={period.benefitMonth} rates={rates} loading={loading || syncing || !!quarkProgress} error={rateError} onSaved={async () => { await reload(); }} />}
-    <div className="meal-pending"><AlertTriangle size={20} /><div><strong>Dias previstos da competência do benefício</strong><p>Atualizar pelo QuarkRH inclui os dias das escalas salvas no RH. Use Editar dias para informar ou ajustar a quantidade por funcionário. Estoque/RH de Recife usa a base fixa. {previewWindow ? "A prévia considera os descontos já apurados até a última consulta." : "O valor aguarda a apuração completa das ocorrências."}</p></div></div>
+    <div className="meal-pending"><AlertTriangle size={20} /><div><strong>Dias previstos da competência do benefício</strong><p>Atualizar pelo QuarkRH inclui os dias das escalas salvas no RH. Use Editar dias para informar ou ajustar a quantidade por funcionário. Estoque/RH de Recife usa a base fixa. {previewWindow ? "A prévia considera os descontos já apurados até a última consulta." : earlyClosed ? "Os valores consideram os descontos até a data de corte." : "O valor aguarda a apuração completa das ocorrências."}</p></div></div>
     {tab === "history" && <section className="surface meal-history"><div className="section-header"><div><h3>Histórico de consultas</h3><p>Cada atualização preserva os dados anteriores, inclusive nome, setor e cargo na data da consulta.</p></div></div>{historyError && <p className="meal-error" role="alert">{historyError}</p>}<div className="table-scroll"><table className="data-table"><thead><tr><th>Ocorrências</th><th>Benefício</th><th>Atualizado em</th><th>Responsável</th><th>Funcionários</th><th>Situação</th><th>Ação</th></tr></thead><tbody>{history.map(item => <tr key={item.id}><td>{dateLabel(item.period_start)} a {dateLabel(item.period_end)}</td><td>{monthLabel(item.benefit_month)}</td><td>{timeLabel(item.completed_at)}</td><td>{item.triggered_by_name}</td><td>{item.employee_count}</td><td>{runLabel(item)}{item.error_message && <small>{item.error_message}</small>}</td><td><button className="button secondary" disabled={loading || periodLocked || !["SUCCESS", "PARTIAL"].includes(item.status)} onClick={() => void openHistory(item)}>Consultar versão</button></td></tr>)}</tbody></table></div>{!history.length && <div className="table-empty">{historyBusy ? "Carregando histórico..." : "Nenhuma consulta salva ainda."}</div>}{historyMore && <button className="button secondary" disabled={historyBusy} onClick={() => { setHistoryBusy(true); void listMealRuns(undefined, history.length).then(data => { setHistory(current => [...current, ...data]); setHistoryMore(data.length === 50); }).catch(caught => setHistoryError(caught instanceof Error ? caught.message : "Falha ao carregar.")).finally(() => setHistoryBusy(false)); }}>Carregar mais versões</button>}</section>}
     {(error || !period) && <div className="meal-error" role="alert"><p>{error || "Informe um período válido, com início anterior ou igual ao fim (até 366 dias)."}</p><button className="button secondary" disabled={loading || periodLocked} onClick={() => void reload()}>Tentar carregar novamente</button></div>}
     <section className="surface meal-sync-info" role="status">
@@ -382,7 +421,7 @@ export function MealBenefitModule() {
       {attempt?.status === "ERROR" && attempt.id !== run?.id && <p className="meal-warning">A tentativa mais recente falhou. A última versão disponível foi preservada.</p>}
       {tab==="period"&&lastComplete&&lastComplete.id!==run?.id&&<p>Última consulta completa em {timeLabel(lastComplete.completed_at)}.</p>}
       {tab==="period"&&run&&pendingUnits>0&&<div className="meal-retry">
-        <button className="button secondary" disabled={periodLocked||loading||!backendReady} onClick={()=>void sync(run.id)}><RefreshCw size={16}/> Tentar unidades pendentes ({pendingUnits})</button>
+        <button className="button secondary" disabled={periodLocked||loading||!backendReady} onClick={()=>void sync({ retryFrom: run.id })}><RefreshCw size={16}/> Tentar unidades pendentes ({pendingUnits})</button>
         <span>Retoma a consulta até {dateLabel(run.queried_through)}.</span>
       </div>}
       {run?.coverage.some(unit=>unit.roster_key)&&<details className="aggregation-source-details">
@@ -463,16 +502,16 @@ export function MealBenefitModule() {
             </td>
             <td data-field="daily" data-label="Valor diário"><strong className="meal-money">{daily.value === null ? (tab === "history" && row.calculation_version == null ? "Não registrado" : "A definir") : currency(daily.value)}</strong>{daily.preview && <small className="meal-rate-preview">Regra atual</small>}</td>
             <td data-field="amount" data-label={previewWindow ? "Valor estimado" : "Valor a receber"}><strong className={payment.estimated ? "meal-preview-value" : payment.amount === null ? "meal-pending-value" : "meal-calculated-value"}>{payment.amount === null ? "Pendente" : currency(payment.amount)}</strong><small>{row.rate_group === "APRENDIZ" ? "Aprendiz" : payment.estimated && previewRun ? `Prévia até ${dateLabel(previewRun.queried_through)}` : payment.amount === null ? pendingReason(row) : "Calculado"}</small></td>
-            <td data-field="details" data-label="Situação" className="meal-row-actions"><StatusBadge status={row.employment_status === "ATIVO" ? "ATIVO" : "DESLIGADO"} /><button className="button secondary" disabled={!run} onClick={() => { setEvents([]); setEventError(""); setDetail(row); }}>Ver detalhes</button>{row.issues.length > 0 && <small>Consulta incompleta</small>}</td>
+            <td data-field="details" data-label="Situação" className="meal-row-actions"><StatusBadge status={row.employment_status === "ATIVO" ? "ATIVO" : "DESLIGADO"} /><button className="button secondary" disabled={!run} onClick={() => { setEvents([]); setEventError(""); setDetail(row); }}>Ver detalhes</button>{row.issues.length > 0 && <small>{row.overlap_days ? "Conferir sobreposição" : row.absence_days === null || row.medical_days === null ? "Consulta incompleta" : "Conferência pendente"}</small>}</td>
           </tr>;
         })}
       </tbody></table></div>
       {!visible.length && <div className="table-empty">{loading ? "Carregando funcionários..." : "Nenhum funcionário corresponde aos filtros."}</div>}
       <div className="table-footer"><span>Página {Math.min(page, pages)} de {pages}</span><div><button className="button secondary" aria-label="Página anterior" disabled={page <= 1} onClick={() => setPage(value => value - 1)}><ChevronLeft size={14} /></button><button className="button secondary" aria-label="Próxima página" disabled={page >= pages} onClick={() => setPage(value => value + 1)}><ChevronRight size={14} /></button></div></div>
     </section>
-    {editingDays && period && <MealWorkdayEditor row={editingDays} month={period.benefitMonth} savedDays={workdayOverrides?.get(editingDays.employee_id)}
+    {active && editingDays && period && <MealWorkdayEditor row={editingDays} month={period.benefitMonth} savedDays={workdayOverrides?.get(editingDays.employee_id)}
       onSave={days => saveWorkdays(editingDays.employee_id, days)} onClose={() => setEditingDays(null)} />}
-    {detail && run && detailQuarkRow && detailQuark && detailPayment && <div className="modal-backdrop">
+    {active && detail && run && detailQuarkRow && detailQuark && detailPayment && <div className="modal-backdrop">
       <section className="modal meal-events-modal" role="dialog" aria-modal="true" aria-labelledby="meal-events-title">
         <div className="section-header">
           <div><h3 id="meal-events-title">Detalhes de {detail.employee_name}</h3><p>{dateLabel(run.period_start)} a {dateLabel(run.period_end)}</p></div>

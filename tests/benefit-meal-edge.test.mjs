@@ -19,7 +19,7 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
   Object.assign(employees[1004], { department: "RH", job_title: "Analista de RH", status: "ATIVO", external_unit_name: "Empresa - RECIFE" });
   const env = { SUPABASE_URL: "https://meal-edge.example.invalid", SUPABASE_ANON_KEY: "fictional-public", SUPABASE_SERVICE_ROLE_KEY: "fictional-service", QUARK_AUTH_TOKEN: "fictional-quark", QUARK_API_URL: "https://quark.example.invalid" };
   const rates = mealRateDefinitions.map((item, index) => ({ id: `55555555-5555-4555-8555-${String(index).padStart(12,'0')}`, revision:index+1, city:item.city,rate_group:item.group,effective_month:'2026-11-01',daily_value:item.initialCents/100,fixed_days:item.fixedDays,created_at:'2026-11-10T15:00:00Z',created_by_name:'Inicial',note:'' }));
-  let handler, role = "RH", medicalFailure = false, missingRates = false, missingMapping = true, saved, rateChanges, insertedRun;
+  let handler, role = "RH", medicalFailure = false, missingRates = false, missingMapping = true, saved, rateChanges, insertedRun, latestSaved;
   let detailsRateLimited = false;
   const person = employees[2];
   const scheduled = employees[1];
@@ -56,7 +56,7 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
       }
       if (url.pathname.endsWith("/save_benefit_meal_rates")) { rateChanges=JSON.parse(options.body); return Response.json({saved:1,effectiveMonth:'2027-01-01'}); }
       if (url.pathname.endsWith("/benefit_meal_runs")) {
-        if(method==="GET")return Response.json({status:"SUCCESS",period_start:"2026-09-26",queried_through:"2026-10-25"});
+        if(method==="GET")return url.searchParams.has("period_start") ? Response.json(latestSaved ? [latestSaved] : []) : Response.json({status:"SUCCESS",period_start:"2026-09-26",queried_through:"2026-10-25"});
         if(method==="POST")insertedRun=JSON.parse(options.body);
         return method==="POST"?Response.json({id:run},{status:201}):new Response(null,{status:204});
       }
@@ -72,7 +72,11 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
         const ids=url.searchParams.get("snapshot_employee_id");
         return Response.json(ids?.includes(person.id)?[{snapshot_employee_id:person.id,employee_id:person.id,quark_details:savedDetails.get(person.id)??null}]:[]);
       }
-      if (url.pathname.endsWith("/complete_benefit_meal_planned_run")) { saved = JSON.parse(options.body); return Response.json(run); }
+      if (url.pathname.endsWith("/complete_benefit_meal_planned_run")) {
+        saved = JSON.parse(options.body);
+        latestSaved = { ...insertedRun, id: run, status: saved.p_warnings.length ? "PARTIAL" : "SUCCESS", coverage: saved.p_coverage };
+        return Response.json(run);
+      }
     }
     if (url.hostname === "quark.example.invalid") {
       assert.equal(new Headers(options.headers).get("Auth-Token"), "fictional-quark");
@@ -157,5 +161,20 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
     const count=calls.filter(call=>call.path==="/v1/ausencias/2").length;
     await request(lookup);
     assert.equal(calls.filter(call=>call.path==="/v1/ausencias/2").length,count,"Reopening an enriched snapshot must reuse the consulted details.");
+
+    medicalFailure=false;
+    const early = { start: "2026-09-26", end: "2026-10-25", action: "close_early", closeThrough: "2026-10-23" };
+    assert.equal((await request({...early,closeThrough:"2026-10-25"})).status,400);
+    assert.equal((await request({...early,closeThrough:"2026-09-25"})).status,400);
+    const closed = await (await request(early)).json();
+    assert.equal(closed.earlyClosed,true); assert.equal(closed.queriedThrough,"2026-10-23");
+    assert.equal(insertedRun.early_closed,true); assert.equal(insertedRun.period_end,"2026-10-25");
+    assert.equal(insertedRun.benefit_month,"2026-11-01"); assert.equal(insertedRun.triggered_by,actor);
+    assert.equal(saved.p_warnings.length,0);
+    assert.equal(saved.p_rows.find(row=>row.employee_id===employees[1004].id).calculation_status,"READY");
+    const refreshed = await (await request()).json();
+    assert.equal(refreshed.earlyClosed,true); assert.equal(refreshed.queriedThrough,"2026-10-23");
+    const reopened = await (await request({start:early.start,end:early.end,action:"reopen"})).json();
+    assert.equal(reopened.earlyClosed,false); assert.equal(reopened.queriedThrough,"2026-10-25");
   } finally { globalThis.fetch = oldFetch; if (oldDeno === undefined) delete globalThis.Deno; else globalThis.Deno = oldDeno; }
 });

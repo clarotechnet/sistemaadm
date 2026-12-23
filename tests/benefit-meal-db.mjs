@@ -217,7 +217,7 @@ try {
       return id;
     };
     const completePlan = (id, input=plannedBase, schedule=[{employee_id:employee,days:19}]) => sql`select public.complete_benefit_meal_planned_run(${id},${actor},${sql.json([input])},${sql.json([event])},'[]','[]',${sql.json(schedule)},2)`;
-    const getWorkdays = async id => (await sql`select planned_work_days::int as planned, schedule_work_days as scheduled, planned_days_source as source,payable_days::int as payable,amount_due::float8 as amount from public.benefit_meal_rows where run_id=${id}`)[0];
+    const getWorkdays = async id => (await sql`select planned_work_days::int as planned, schedule_work_days as scheduled, planned_days_source as source,payable_days::int as payable,amount_due::float8 as amount from public.benefit_meal_rows where run_id=${id} and snapshot_employee_id=${employee}`)[0];
     const scheduleRun = await createPlannedRun();
     await checkpoint('invalid_schedule_days', () => completePlan(scheduleRun, plannedBase, [{employee_id:employee,days:32}]), /Dias previstos na escala inválidos/);
     await completePlan(scheduleRun);
@@ -365,6 +365,37 @@ try {
     await checkpoint('repaired_browser_complete', () => completeV2(januaryRun.id), /permission denied/);
     await sql.unsafe('reset role');
     passed.push('repair accepts January partial coverage with apprentice-zero and saved January schedule days, preserving constraints and blocking early payments');
+
+    // The exceptional closing uses the cutoff without changing the regular period or old previews.
+    const beforeClosing = await sql`select to_jsonb(r) as snapshot from public.benefit_meal_rows r where run_id=${januaryRun.id}`;
+    await sql.unsafe(await readFile('supabase/migrations/20261223133913_benefit_meal_early_closing.sql','utf8'));
+    assert.deepEqual(await sql`select to_jsonb(r) as snapshot from public.benefit_meal_rows r where run_id=${januaryRun.id}`, beforeClosing);
+    await sql.unsafe('set local role service_role');
+    assert.equal((await sql`select early_closed from public.benefit_meal_runs where id=${januaryRun.id}`)[0].early_closed,false);
+    const createEarly = async (cutoff='2026-12-23') => (await sql`insert into public.benefit_meal_runs
+      (period_start,period_end,benefit_month,queried_through,early_closed,triggered_by,triggered_by_name,rate_version_ids,started_at)
+      values('2026-11-26','2026-12-25','2027-01-01',${cutoff},true,${actor},'RH Teste',${januaryRates.map(rate=>rate.id)}::uuid[],'2026-12-23T16:00:00Z') returning id`)[0].id;
+    await checkpoint('future_early_cutoff',()=>createEarly('2026-12-24'),/check constraint/);
+    const earlyRun=await createEarly();
+    const regularClosed={...januaryRegular,calculation_notes:plannedBase.calculation_notes};
+    const completeEarly=(id,rows=[regularClosed,januaryApprentice])=>sql`select public.complete_benefit_meal_planned_run(
+      ${id},${actor},${sql.json(rows)},${sql.json([januaryEvent])},'[]','[]',${sql.json(januarySchedule)},1)`;
+    await completeEarly(earlyRun);
+    const [closed]=await sql`select status,early_closed,period_end::text,queried_through::text from public.benefit_meal_runs where id=${earlyRun}`;
+    assert.deepEqual(closed,{status:'SUCCESS',early_closed:true,period_end:'2026-12-25',queried_through:'2026-12-23'});
+    assert.deepEqual(await getWorkdays(earlyRun),{planned:21,scheduled:21,source:'ESCALA',payable:20,amount:Number(januaryRate.daily_value)*20});
+    const partialEarly=await createEarly();
+    await completeEarly(partialEarly,[{...regularClosed,medical_days:1,overlap_days:1,deduction_days:null,issues:['Falta e atestado sobrepostos'],calculation_notes:[...plannedBase.calculation_notes,'Conferir sobreposição']},januaryApprentice]);
+    assert.equal((await sql`select status from public.benefit_meal_runs where id=${partialEarly}`)[0].status,'PARTIAL');
+    assert.equal((await getWorkdays(partialEarly)).amount,null);
+    const fixedEarly=await createPlannedRun('2026-11-23');
+    await sql`update public.benefit_meal_runs set early_closed=true where id=${fixedEarly}`;
+    await completePlan(fixedEarly,versionedRow);
+    assert.equal((await getWorkdays(fixedEarly)).amount,575);
+    await sql.unsafe('reset role; set local role authenticated');
+    await checkpoint('early_browser_write',()=>sql`update public.benefit_meal_runs set early_closed=true where id=${januaryRun.id}`,/permission denied/);
+    await sql.unsafe('reset role');
+    passed.push('early closing computes available schedule and fixed-base amounts, keeps overlapping rows pending, records the actual cutoff and preserves the original preview');
 
     await sql`delete from public.employees where id=${employee}`;
     const [historical] = await sql`select employee_name,employee_id,snapshot_employee_id from public.benefit_meal_rows where run_id=${first}`;

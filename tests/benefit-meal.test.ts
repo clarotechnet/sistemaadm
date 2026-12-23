@@ -8,7 +8,7 @@ import { mealDaysFromSchedules } from "../supabase/functions/_shared/meal-schedu
 import { scheduleMonthDates } from "../supabase/functions/_shared/schedule-calendar.ts";
 import { createMealRequester, extractMealAbsences, extractMealMedical, fetchMealUnit, mealDuration } from "../supabase/functions/sync-benefit-meal/quark.ts";
 import { buildMealReportXlsx } from "../src/services/benefit-meal-export";
-import { mealPaymentDisplay, mealPaymentSummary, mealPreviewWindow } from "../src/modules/benefits/meal-preview";
+import { isMealPreviewRun, mealPaymentDisplay, mealPaymentSummary, mealPreviewWindow } from "../src/modules/benefits/meal-preview";
 import type { MealRun } from "../src/services/benefit-meal";
 
 const bounds = { start: "2026-10-26", end: "2026-11-25" };
@@ -330,7 +330,7 @@ test("branded XLSX preserves all rows, text CPF, real dates, numeric zero and un
   assert.equal(sheet.E11.v, 0); assert.equal(sheet.E11.t, "n"); assert.equal(sheet.P11.t, "n");
   assert.equal(sheet.H11?.v ?? null, null); assert.equal(sheet.K11?.v ?? null, null);
   assert.equal(sheet.J11.v, 25); assert.equal(sheet.J11.t, "n");
-  assert.match(sheet["!ref"]!, /S71$/);
+  assert.match(sheet["!ref"]!, /U71$/);
   const zip = await JSZip.loadAsync(bytes);
   assert.ok(zip.file("xl/media/logo.png")); assert.ok(zip.file("xl/drawings/drawing1.xml"));
   assert.match(await zip.file("xl/worksheets/sheet1.xml")!.async("text"), /ySplit="10"/);
@@ -345,6 +345,27 @@ test("branded XLSX preserves all rows, text CPF, real dates, numeric zero and un
   const historySheet = XLSX.read(await buildMealReportXlsx({ run, rows: [legacy], maskCpf: false, logo, filters: "Todos" }), { type: "array" }).Sheets["Vale Alimentação"];
   assert.equal(historySheet.J11?.v ?? null, null); assert.doesNotMatch(historySheet.Q11.v, /Diária de referência/);
   assert.equal(legacy.daily_value, null);
+});
+
+test("XLSX lists unique occurrence dates within the saved cutoff, including overlapping days", async () => {
+  const through = "2026-11-20";
+  const events = [event("FALTA", "2026-11-18", "2026-11-19"), event("FALTA", "2026-11-18", "2026-11-18", "duplicate"),
+    event("ATESTADO", "2026-11-18", "2026-11-23"), event("FALTA", "2026-10-25")];
+  const run = { id: "early-run", period_start: bounds.start, period_end: bounds.end, benefit_month: "2026-12-01", queried_through: through, early_closed: true, status: "PARTIAL", completed_at: "2026-11-20T15:00:00Z", triggered_by_name: "RH Teste", warnings: [] } as unknown as MealRun;
+  const rows = buildMealRows([employee, { ...employee, id: "second", full_name: "Bruno Teste" }], events, [coverage], { start: bounds.start, end: through });
+  const logo = new Uint8Array(await readFile(new URL("../public/logo-empresa-ui.png", import.meta.url)));
+  const book = XLSX.read(await buildMealReportXlsx({ run, rows, events, maskCpf: false, logo, filters: "Todos", preview: true }), { type: "array" });
+  const sheet = book.Sheets["Vale Alimentação"];
+  assert.equal(sheet.T10.v, "Datas das faltas"); assert.equal(sheet.U10.v, "Datas dos atestados");
+  assert.equal(sheet.T11.v, "18/11/2026, 19/11/2026");
+  assert.equal(sheet.U11.v, "18/11/2026, 19/11/2026, 20/11/2026");
+  assert.equal(sheet.E11.v, 2); assert.equal(sheet.F11.v, 3); assert.equal(sheet.G11?.v ?? null, null);
+  assert.equal(sheet.T12.v, ""); assert.equal(sheet.U12.v, "");
+  assert.match(sheet.Q11.v, /sobrepostos/);
+  assert.match(sheet.B2.v, /FECHAMENTO ANTECIPADO/);
+  assert.equal(sheet.K10.v, "Valor a receber (R$)");
+  assert.equal(isMealPreviewRun(run), false);
+  assert.equal(mealPreviewWindow(mealPeriod(bounds.start, bounds.end), through, run), null);
 });
 
 test("preliminary XLSX marks estimated columns and preserves pending cells in the saved version", async () => {

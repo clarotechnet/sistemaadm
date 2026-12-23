@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import * as XLSX from "xlsx";
 import { PDFDocument } from "pdf-lib";
 import { applyMealManualDays, buildMealRows } from "../supabase/functions/_shared/meal-domain.ts";
+import { scheduleMonthDates } from "../supabase/functions/_shared/schedule-calendar.ts";
 import { mealRateDefinitions, selectMealRateVersions } from "../supabase/functions/_shared/meal-policy.ts";
 const { chromium } = process.env.PLAYWRIGHT_PATH ? await import(pathToFileURL(process.env.PLAYWRIGHT_PATH).href) : await import("playwright");
 const origin = process.env.MEAL_TEST_URL ?? "http://127.0.0.1:5176", host = "meal-preview.supabase.co";
@@ -22,6 +23,7 @@ const apprentice = Object.assign(employees[5], { department: "RH/DP", job_title:
 const runs = [], stored = new Map(), storedEvents = new Map(), errors = [], unexpected = [], calls = [], passed = [];
 const detailRequests = [];
 let detailPauseAfter = 1;
+let simulatedToday, waitingDetails;
 const workdayOverrides = new Map();
 let version = 0, missingSchema = false, syncFailure = false, legacyFunction = false, missingRateSchema = false, conflictRates = false;
 let rateRevision=mealRateDefinitions.length;
@@ -42,6 +44,10 @@ await context.route("**/*", async route => {
   else if (table === "profiles") body = profile;
   else if (table === "system_settings") body = { mask_cpf: false, file_retention: "NONE", financial_tolerance: .01 };
   else if (table === "employees") body = slice(employees);
+  else if (table === "rh_schedule_snapshots") {
+    const scheduleMonth=url.searchParams.get("schedule_month").slice(3,10), dates=scheduleMonthDates(scheduleMonth);
+    body=[{schedule_month:`${scheduleMonth}-01`,revision:3,synced_at:"2026-11-23T15:00:00Z",schedules:[{city:"natal",sector:"instalacao",dates,people:[{name:"ANA TESTE",login:"Z123",jobTitle:"Técnico",fixedRest:"",assignments:Object.fromEntries(dates.map(date=>[date,"M. 1"]))}]}]}];
+  }
   else if (table === "get_benefit_meal_rates") {
     if(missingRateSchema) return reply({code:'PGRST202',message:'not installed'},404);
     body=selectMealRateVersions(rateVersions,req.postDataJSON().p_month.slice(0,7));
@@ -57,7 +63,7 @@ await context.route("**/*", async route => {
   } else if (table === "benefit_meal_workday_overrides") {
     body = slice(filtered([...workdayOverrides.values()], "benefit_month"));
   } else if (table === "benefit_meal_events") {
-    const id = url.searchParams.get("run_id")?.replace("eq.", ""); body = filtered(storedEvents.get(id) ?? [], "snapshot_employee_id");
+    const id = url.searchParams.get("run_id")?.replace("eq.", ""); body = slice(filtered(storedEvents.get(id) ?? [], "snapshot_employee_id"));
   } else if (table === "sync-quark-employees") { calls.push(table); body = { runId: "employee-run", units: 2, received: 61, created: 0, updated: 61, linked: 0, skipped: 0 }; }
   else if (table === "sync-benefit-meal") {
     if (req.method() === "GET") return legacyFunction ? reply({ error: "Método não permitido" }, 405) : reply({ ok: true, calculationVersion: 2,rateRulesVersion:1 });
@@ -74,6 +80,7 @@ await context.route("**/*", async route => {
       const snapshot=stored.get(configuration.runId);
       assert.ok(snapshot?.length);
       detailRequests.push(configuration);
+      if(waitingDetails) await waitingDetails;
       const paused = detailPauseAfter !== null;
       const employeeIds = paused ? configuration.employeeIds.slice(0, detailPauseAfter) : configuration.employeeIds;
       detailPauseAfter = null;
@@ -97,7 +104,8 @@ await context.route("**/*", async route => {
       for(const change of configuration.changes) rateVersions.push({id:`55555555-5555-4555-8555-${String(++rateRevision).padStart(12,'0')}`,revision:rateRevision,city:configuration.city,rate_group:change.group,effective_month:configuration.month+'-01',daily_value:change.dailyCents/100,fixed_days:change.fixedDays,created_at:'2026-11-10T16:00:00Z',created_by_name:profile.full_name,note:configuration.note});
       return reply({ok:true,saved:configuration.changes.length,effectiveMonth:configuration.month+'-01'});
     }
-    calls.push(table); const input = req.postDataJSON(); assert.deepEqual(input, period);
+    calls.push(table); const input = req.postDataJSON();
+    assert.deepEqual(input, input.action==='close_early' ? {...period,action:'close_early',closeThrough:simulatedToday} : input.action==='reopen' ? {...period,action:'reopen'} : period);
     if (syncFailure) return reply({ error: "QuarkRH indisponível. Última consulta preservada." }, 502);
     const id = `44444444-4444-4444-8444-${String(++version).padStart(12, "0")}`;
     const events = [{ employee_id: employees[0].id, event_type: "FALTA", source_id: "espelho:u1:1:2026-11-01", start_date: "2026-11-01", end_date: "2026-11-01", hours: 8 }, ...(version > 1 ? [{ employee_id: employees[0].id, event_type: "FALTA", source_id: "espelho:u1:1:2026-11-02", start_date: "2026-11-02", end_date: "2026-11-02", hours: 8 }] : [])];
@@ -108,8 +116,11 @@ await context.route("**/*", async route => {
     for (const prior of runs) for (const row of stored.get(prior.id) ?? []) {
       if (row.quark_details?.benefit && row.quark_details?.absences) previousDetails.set(row.employee_id, row.quark_details);
     }
-    runs.push({ id, period_start: input.start, period_end: input.end, benefit_month: "2026-12-01", queried_through: input.end, status: "SUCCESS", triggered_by_name: "RH Teste", started_at: `2026-11-25T1${version}:00:00Z`, completed_at: `2026-11-25T1${version}:01:00Z`, employee_count: employees.length, coverage, warnings: [], error_message: null });
-    const snapshot = buildMealRows(employees, events, coverage, period,{rates:selectMealRateVersions(rateVersions,'2026-12'),benefitMonth:'2026-12'})
+    const prior=[...runs].reverse().find(run=>run.period_start===input.start&&run.period_end===input.end);
+    const earlyClosed=input.action==='close_early'||Boolean(prior?.early_closed&&input.action!=='reopen');
+    const through=input.action==='close_early'?input.closeThrough:earlyClosed?prior.queried_through:simulatedToday&&simulatedToday<input.end?simulatedToday:input.end;
+    runs.push({ id, period_start: input.start, period_end: input.end, benefit_month: "2026-12-01", queried_through: through, early_closed: earlyClosed, status: !earlyClosed&&through<input.end?"PARTIAL":"SUCCESS", triggered_by_name: "RH Teste", started_at: `2026-11-25T1${version}:00:00Z`, completed_at: `2026-11-25T1${version}:01:00Z`, employee_count: employees.length, coverage, warnings: [], error_message: null });
+    const snapshot = buildMealRows(employees, events, coverage, {start:input.start,end:through},{rates:selectMealRateVersions(rateVersions,'2026-12'),benefitMonth:'2026-12',periodEnd:earlyClosed?through:input.end})
       .map(row => {
         const base = row.employee_id === employees[0].id ? { ...row, schedule_work_days: 19, planned_days_source: "MANUAL" } : row;
         const adjustment = workdayOverrides.get(`2026-12/${row.employee_id}`)?.days;
@@ -121,7 +132,7 @@ await context.route("**/*", async route => {
     });
     stored.set(id, snapshot);
     storedEvents.set(id, events.map((event, index) => ({ ...event, id: index, run_id: id, snapshot_employee_id: event.employee_id })));
-    body = { ok: true, runId: id, rows: employees.length };
+    body = { ok: true, runId: id, rows: employees.length, earlyClosed, queriedThrough:through };
   } else if (table === "user_presence") body = {};
   else if (req.method() !== "GET" && table !== "audit_logs") { unexpected.push(req.method() + " " + table); return route.abort(); }
   return reply(body);
@@ -185,10 +196,38 @@ try {
   await resumeDetails.waitFor();
   assert.match(await panel().locator(".meal-update-progress").innerText(), /QuarkRH limitou as consultas/);
   detailPauseAfter = 0;
+  let releaseDetails;
+  waitingDetails=new Promise(resolve=>{releaseDetails=resolve;});
+  const pendingRequest=page.waitForRequest(request=>request.url().endsWith("/functions/v1/sync-benefit-meal")&&request.postDataJSON()?.action==="quark_details");
+  await panel().getByLabel("Pesquisar funcionário ou CPF").fill("ANA TESTE");
+  await choose("Cidade",["RECIFE"]);
   const retryResponse = page.waitForResponse(response => response.url().endsWith("/functions/v1/sync-benefit-meal") && response.request().postDataJSON()?.action === "quark_details");
   await resumeDetails.click();
+  await pendingRequest;
+  const nav=page.locator(".control-sidebar nav");
+  await nav.getByRole("button",{name:"Escalas",exact:true}).click();
+  const schedulePage=page.locator(".rh-schedule-page");
+  const scheduleMonth=schedulePage.getByLabel("Competência da escala",{exact:true});
+  await scheduleMonth.selectOption("2027-01");
+  await schedulePage.getByPlaceholder("Nome ou login").fill("ANA TESTE");
+  await schedulePage.getByLabel("Cidade",{exact:true}).selectOption("natal");
+  await schedulePage.getByRole("button",{name:"Mapa da escala",exact:true}).click();
+  releaseDetails(); waitingDetails=undefined;
   await retryResponse;
+  await nav.getByRole("button",{name:"Benefícios",exact:true}).click();
+  assert.deepEqual(await selectedPeriod(),["2026-12",period.start,period.end]);
+  assert.equal(await panel().getByLabel("Pesquisar funcionário ou CPF").inputValue(),"ANA TESTE");
+  assert.equal(await filterButton("Cidade").innerText(),"RECIFE");
+  await nav.getByRole("button",{name:"Escalas",exact:true}).click();
+  assert.equal(await scheduleMonth.inputValue(),"2027-01");
+  assert.equal(await schedulePage.getByPlaceholder("Nome ou login").inputValue(),"ANA TESTE");
+  assert.equal(await schedulePage.getByLabel("Cidade",{exact:true}).inputValue(),"natal");
+  assert.equal(await schedulePage.locator(".rh-schedule-filters-map").count(),1);
+  await nav.getByRole("button",{name:"Benefícios",exact:true}).click();
   await resumeDetails.waitFor();
+  await panel().getByLabel("Pesquisar funcionário ou CPF").fill("");
+  await choose("Cidade",[]);
+  passed.push("navigation keeps benefit month, filters and saved progress, completes in-flight detail batches, and retains the schedule map and filters");
   assert.equal(detailRequests.length, 2);
   assert.equal(detailRequests[1].runId, runs[0].id);
   assert.ok(!detailRequests[1].employeeIds.includes(firstChecked), "Resuming skips the details already saved");
@@ -284,7 +323,7 @@ try {
   const multiDownload = page.waitForEvent("download"); await panel().getByRole("button", { name: "Exportar Excel (.xlsx)", exact: true }).click();
   await (await multiDownload).saveAs("tmp/meal-qa/multi-filter.xlsx");
   const multiSheet = XLSX.read(await readFile("tmp/meal-qa/multi-filter.xlsx"), { type: "buffer" }).Sheets["Vale Alimentação"];
-  assert.match(multiSheet["!ref"], /S71$/);
+  assert.match(multiSheet["!ref"], /U71$/);
   for (const label of ["DMV - RECIFE", "VNA TELECOM LTDA - NATAL", "NATAL, RECIFE", "Ativos, Desligados"]) assert.ok(multiSheet.A7.v.includes(label), label);
   await choose("Empresa", ["DMV - RECIFE"]);
   await choose("Cidade", ["NATAL"]);
@@ -351,7 +390,7 @@ try {
   await panel().getByRole("button",{name:"Exportar Excel (.xlsx)",exact:true}).click();
   await (await roleDownloadPromise).saveAs("tmp/meal-qa/role-filter.xlsx");
   const roleSheet=XLSX.read(await readFile("tmp/meal-qa/role-filter.xlsx"),{type:"buffer"}).Sheets["Vale Alimentação"];
-  assert.match(roleSheet["!ref"],/S12$/);
+  assert.match(roleSheet["!ref"],/U12$/);
   assert.equal(roleSheet.R11.v,"VR 25, VR 30");
   assert.equal(roleSheet.S11.v,"LICENÇA MATERNIDADE, FÉRIAS");
   assert.equal(roleSheet.F11.v, 5);
@@ -391,15 +430,17 @@ try {
   let downloaded = page.waitForEvent("download"); await panel().getByRole("button", { name: "Exportar Excel (.xlsx)", exact: true }).click();
   let download = await downloaded; await download.saveAs("tmp/meal-qa/filtered.xlsx");
   let sheet = XLSX.read(await readFile("tmp/meal-qa/filtered.xlsx"), { type: "buffer" }).Sheets["Vale Alimentação"];
-  assert.equal(sheet.A11.v, "ANA TESTE"); assert.equal(sheet.E11.v, 1); assert.equal(sheet.K11?.v ?? null, null); assert.match(sheet["!ref"], /S11$/);
+  assert.equal(sheet.A11.v, "ANA TESTE"); assert.equal(sheet.E11.v, 1); assert.equal(sheet.K11?.v ?? null, null); assert.match(sheet["!ref"], /U11$/);
+  assert.equal(sheet.T11.v,"01/11/2026"); assert.equal(sheet.U11.v,"");
   await panel().getByLabel("Pesquisar funcionário ou CPF").fill("");
   downloaded = page.waitForEvent("download"); await panel().getByRole("button", { name: "Exportar Excel (.xlsx)", exact: true }).click();
   download = await downloaded; await download.saveAs("tmp/meal-qa/report.xlsx");
   sheet = XLSX.read(await readFile("tmp/meal-qa/report.xlsx"), { type: "buffer" }).Sheets["Vale Alimentação"];
-  assert.match(sheet["!ref"], /S71$/);
+  assert.match(sheet["!ref"], /U71$/);
   const xlsxData = XLSX.utils.sheet_to_json(sheet, { header: 1 });
   const exportedRh = xlsxData.find(row => row[0] === "FUNCIONARIO TESTE 004");
   assert.equal(exportedRh[7], 22); assert.equal(exportedRh[8], 19); assert.equal(exportedRh[9], 23); assert.equal(exportedRh[10], 437);
+  assert.equal(exportedRh[19],"01/11/2026"); assert.equal(exportedRh[20],"02/11/2026, 03/11/2026");
   const exportedApprentice = xlsxData.find(row => row[0] === apprentice.full_name);
   assert.deepEqual(exportedApprentice.slice(8, 11), [0, 0, 0]);
   assert.match(exportedApprentice[16], /Vale Alimentação zerado\. Regra atual aplicada/);
@@ -532,6 +573,48 @@ try {
   const initialTable=panel().locator('.meal-rate-rules');
   for(const value of ['25,00','20,00','23,00','28,58','506,00']) assert.ok((await initialTable.innerText()).includes(value),value);
   passed.push('invalid money and stale edits cannot save; mobile editor fits and missing installation retains all known initial values');
+
+  // Use the day before the regular cutoff without waiting until the holiday.
+  missingRateSchema=false;
+  simulatedToday="2026-11-23";
+  await page.clock.setFixedTime(new Date("2026-11-23T15:00:00Z"));
+  await open();
+  const earlyButton=panel().getByRole("button",{name:"Fechar antecipadamente",exact:true});
+  await earlyButton.click();
+  const earlyDialog=page.getByRole("dialog",{name:"Fechar Vale Alimentação antecipadamente"});
+  const cutoffField=earlyDialog.getByLabel("Data de corte do fechamento");
+  assert.equal(await cutoffField.inputValue(),simulatedToday);
+  const beforeClosingCalls=calls.length;
+  await earlyDialog.getByRole("button",{name:"Cancelar",exact:true}).click();
+  assert.equal(calls.length,beforeClosingCalls);
+  await earlyButton.click();
+  await earlyDialog.getByRole("button",{name:"Confirmar fechamento"}).click();
+  await panel().getByRole("region",{name:"Fechamento antecipado"}).getByText(/ocorrências até 23\/11\/2026/).waitFor();
+  await panel().getByRole("button",{name:"Atualizar fechamento",exact:true}).waitFor();
+  assert.deepEqual(await selectedPeriod(),["2026-12",period.start,period.end]);
+  assert.equal(runs.at(-1).early_closed,true);
+  assert.equal(runs.at(-1).queried_through,simulatedToday);
+  assert.match(await table().locator("tbody tr").filter({hasText:"FUNCIONARIO TESTE 004"}).locator('[data-field="amount"]').innerText(),/408,00/);
+  downloaded=page.waitForEvent("download");
+  await panel().getByRole("button",{name:"Exportar Excel (.xlsx)",exact:true}).click();
+  const earlyDownload=await downloaded;
+  assert.match(earlyDownload.suggestedFilename(),/ANTECIPADO_2026-11-23/);
+  await earlyDownload.saveAs("tmp/meal-qa/early-closing.xlsx");
+  const earlySheet=XLSX.read(await readFile("tmp/meal-qa/early-closing.xlsx"),{type:"buffer"}).Sheets["Vale Alimentação"];
+  assert.match(earlySheet.B2.v,/FECHAMENTO ANTECIPADO/);
+  assert.match(earlySheet.A6.v,/23\/11\/2026/);
+  const closedId=runs.at(-1).id;
+  await panel().getByRole("button",{name:"Atualizar fechamento",exact:true}).click();
+  await panel().getByRole("button",{name:"Atualizar fechamento",exact:true}).waitFor();
+  assert.equal(runs.at(-1).queried_through,simulatedToday);
+  assert.notEqual(runs.at(-1).id,closedId);
+  await panel().getByRole("button",{name:"Retomar período normal",exact:true}).click();
+  await page.getByRole("button",{name:"Retomar e atualizar",exact:true}).click();
+  await panel().getByRole("button",{name:"Atualizar pelo QuarkRH",exact:true}).waitFor();
+  assert.equal(runs.at(-1).early_closed,false);
+  assert.ok(runs.find(run=>run.id===closedId).early_closed);
+  await panel().getByText("TOTAL ESTIMADO",{exact:true}).waitFor();
+  passed.push("early closing confirms a cutoff, calculates and labels the saved report, preserves the cutoff on refresh and keeps prior closures when the period is reopened");
 
   missingSchema = true;
   const before = calls.length;

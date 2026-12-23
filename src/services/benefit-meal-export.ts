@@ -1,5 +1,5 @@
-import { mealCalculationNote, mealDailyRate, mealGroupLabels, mealPlannedDaysLabel, mealPlannedDaysSourceLabel, mealQuarkLabels, type MealRow } from "../../supabase/functions/_shared/meal-domain";
-import type { MealRun } from "./benefit-meal";
+import { mealCalculationNote, mealDailyRate, mealDays, mealGroupLabels, mealPlannedDaysLabel, mealPlannedDaysSourceLabel, mealQuarkLabels, type MealEvent, type MealRow } from "../../supabase/functions/_shared/meal-domain";
+import { listMealEvents, type MealRun } from "./benefit-meal";
 import type { MealRateVersion } from "../../supabase/functions/_shared/meal-policy";
 import { isMealPreviewRun, mealPaymentDisplay, mealPaymentSummary } from "../modules/benefits/meal-preview";
 import { formatCpf } from "../utils/cpf";
@@ -20,7 +20,7 @@ function financialSummary(rows: MealRow[], previewRun: MealRun | null) {
   if (previewRun) return `PRÉVIA · ${summary.estimated} estimado(s) · ${summary.calculated} calculado(s) · ${summary.pending} pendente(s). Total estimado: ${summary.calculated + summary.estimated ? money(summary.total) : "Pendente"}. Ocorrências consultadas até ${dateLabel(previewRun.queried_through)}. Valores sujeitos à atualização até o fechamento.`;
   return `${summary.calculated} de ${rows.length} cálculo(s) concluído(s). Total calculado: ${money(summary.total)}. ${summary.pending} pendente(s); valores ausentes não são zero. Dias dos demais grupos ainda serão definidos pelo RH.`;
 }
-const headers = ["Funcionário", "CPF", "Setor / Equipe", "Cargo", "Faltas (dias)", "Atestados (dias)", "Dias para desconto", "Dias previstos", "Dias a pagar", "Valor diário (R$)", "Valor a receber (R$)", "Empresa / Unidade", "Cidade", "Situação", "Grupo", "Consulta até", "Observações", "Benefício no QuarkRH", "Tipo de afastamento"];
+const headers = ["Funcionário", "CPF", "Setor / Equipe", "Cargo", "Faltas (dias)", "Atestados (dias)", "Dias para desconto", "Dias previstos", "Dias a pagar", "Valor diário (R$)", "Valor a receber (R$)", "Empresa / Unidade", "Cidade", "Situação", "Grupo", "Consulta até", "Observações", "Benefício no QuarkRH", "Tipo de afastamento", "Datas das faltas", "Datas dos atestados"];
 const xml = (value: unknown) => Array.from(String(value ?? "")).filter(char => char.charCodeAt(0) >= 32 || [9, 10, 13].includes(char.charCodeAt(0))).join("").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 const cellName = (column: number, row: number) => {
   let value = column + 1, name = "";
@@ -30,7 +30,24 @@ const cellName = (column: number, row: number) => {
 const textCell = (ref: string, value: unknown, style: number) => `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`;
 const numericCell = (ref: string, value: number | null, style: number) => value === null ? `<c r="${ref}" s="${style}"/>` : `<c r="${ref}" s="${style}"><v>${value}</v></c>`;
 const excelDate = (value: string) => (Date.parse(value + "T00:00:00Z") - Date.UTC(1899, 11, 30)) / 86400000;
-export type MealReport = { run: MealRun; rows: MealRow[]; maskCpf: boolean; logo: Uint8Array; filters: string; currentRates?: boolean; rates?: MealRateVersion[]; preview?: boolean };
+export type MealReport = { run: MealRun; rows: MealRow[]; maskCpf: boolean; logo: Uint8Array; filters: string; currentRates?: boolean; rates?: MealRateVersion[]; preview?: boolean; events?: MealEvent[] };
+
+function reportTitle(run: MealRun, preview: boolean) {
+  return `TechNET - Vale Alimentação${run.early_closed ? " · FECHAMENTO ANTECIPADO" : preview ? " · PRÉVIA" : ""}`;
+}
+
+function reportPeriod(run: MealRun) {
+  const end = run.early_closed ? run.queried_through : run.period_end;
+  return `Benefício: ${monthLabel(run.benefit_month)} | Ocorrências: ${dateLabel(run.period_start)} a ${dateLabel(end)}${run.early_closed ? ` | Fim normal: ${dateLabel(run.period_end)}` : ""}`;
+}
+
+function occurrenceDateText(days: Set<string> | undefined, count: number | null) {
+  const dates = [...(days ?? [])].sort().map(dateLabel);
+  if (!dates.length) return count === null ? "Não consultado" : count > 0 ? "Datas indisponíveis" : "";
+  const label = dates.join(", ");
+  if (count === null) return `${label}\nConsulta incompleta`;
+  return count === dates.length ? label : `${label}\nConferir datas`;
+}
 
 export async function buildMealReportXlsx(report: MealReport): Promise<Uint8Array> {
   const { run, rows, maskCpf, logo, filters, currentRates, rates } = report;
@@ -39,6 +56,14 @@ export async function buildMealReportXlsx(report: MealReport): Promise<Uint8Arra
   if (previewRun) { columnHeaders[8] = "Dias estimados a pagar"; columnHeaders[10] = "Valor estimado (R$)"; }
   const month = run.benefit_month.slice(0, 7);
   if (!rows.length || !logo.length) throw new Error("O relatório precisa de funcionários e logotipo.");
+  const included = new Set(rows.map(row => row.employee_id));
+  const occurrenceDays = new Map<string, Record<MealEvent["event_type"], Set<string>>>();
+  for (const event of report.events ?? []) {
+    if (!included.has(event.employee_id)) continue;
+    const own = occurrenceDays.get(event.employee_id) ?? { FALTA: new Set<string>(), ATESTADO: new Set<string>() };
+    for (const day of mealDays(event.start_date, event.end_date, { start: run.period_start, end: run.queried_through })) own[event.event_type].add(day);
+    occurrenceDays.set(event.employee_id, own);
+  }
   const { default: JSZip } = await import("jszip");
   const zip = new JSZip(), ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
   zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`);
@@ -52,9 +77,9 @@ export async function buildMealReportXlsx(report: MealReport): Promise<Uint8Arra
   const company = [...new Set(rows.map(row => row.company))].join("; ");
   const body = [
     '<row r="1" ht="12" customHeight="1"/>',
-    `<row r="2" ht="24" customHeight="1">${textCell("B2", previewRun ? "TechNET - Vale Alimentação · PRÉVIA" : "TechNET - Vale Alimentação", 2)}</row>`,
+    `<row r="2" ht="24" customHeight="1">${textCell("B2", reportTitle(run, Boolean(previewRun)), 2)}</row>`,
     `<row r="3" ht="22" customHeight="1">${textCell("B3", company, 3)}</row>`,
-    `<row r="4" ht="22" customHeight="1">${textCell("B4", `Benefício: ${monthLabel(run.benefit_month)} | Ocorrências: ${dateLabel(run.period_start)} a ${dateLabel(run.period_end)}`, 3)}</row>`,
+    `<row r="4" ht="22" customHeight="1">${textCell("B4", reportPeriod(run), 3)}</row>`,
     `<row r="6" ht="22" customHeight="1">${textCell("A6", `Consulta: ${timeLabel(run.completed_at)} por ${run.triggered_by_name}. Dados até ${dateLabel(run.queried_through)}. Versão ${run.id}.`, 3)}</row>`,
     `<row r="7" ht="22" customHeight="1">${textCell("A7", `Filtros: ${filters}. ${rows.length} funcionário(s). Situação: ${run.status === "PARTIAL" ? "Consulta parcial" : "Consulta concluída"}.`, 3)}</row>`,
     `<row r="8" ht="28" customHeight="1">${textCell("A8", financialSummary(rows, previewRun) + " " + (rows.some(row => mealDailyRate(row, currentRates, rates, month).preview) ? rateReference + " " : "") + run.warnings.join(" "), 8)}</row>`,
@@ -64,8 +89,12 @@ export async function buildMealReportXlsx(report: MealReport): Promise<Uint8Arra
     const position = index + 11;
     const quark = mealQuarkLabels(row);
     const payment = mealPaymentDisplay(row, previewRun);
-    const values = [row.employee_name, formatCpf(row.cpf, maskCpf) || "CPF não informado", row.department, row.job_title, row.absence_days, row.medical_days, row.deduction_days, row.planned_work_days, payment.payableDays, mealDailyRate(row, currentRates, rates, month).value, payment.amount, row.company, row.city, row.employment_status, mealGroupLabels[row.rate_group] ?? row.rate_group, excelDate(run.queried_through), rowNotes(row, currentRates, rates, month, previewRun), quark.benefit, quark.absence];
-    const height = Math.min(182, Math.max(42, 14 * Math.ceil(quark.absence.length / 40) + 10, 14 * Math.ceil(quark.benefit.length / 26) + 10));
+    const dates = occurrenceDays.get(row.employee_id);
+    const absences = occurrenceDateText(dates?.FALTA, row.absence_days);
+    const medical = occurrenceDateText(dates?.ATESTADO, row.medical_days);
+    const values = [row.employee_name, formatCpf(row.cpf, maskCpf) || "CPF não informado", row.department, row.job_title, row.absence_days, row.medical_days, row.deduction_days, row.planned_work_days, payment.payableDays, mealDailyRate(row, currentRates, rates, month).value, payment.amount, row.company, row.city, row.employment_status, mealGroupLabels[row.rate_group] ?? row.rate_group, excelDate(run.queried_through), rowNotes(row, currentRates, rates, month, previewRun), quark.benefit, quark.absence, absences, medical];
+    const dateHeight = (value: string) => 14 * value.split("\n").reduce((lines, part) => lines + Math.ceil(part.length / 35), 0) + 10;
+    const height = Math.min(400, Math.max(42, 14 * Math.ceil(quark.absence.length / 40) + 10, 14 * Math.ceil(quark.benefit.length / 26) + 10, dateHeight(absences), dateHeight(medical)));
     body.push(`<row r="${position}" ht="${height}" customHeight="1">${values.map((value, column) => {
       const ref = cellName(column, position);
       if (column >= 4 && column <= 10) return numericCell(ref, value as number | null, column >= 9 ? 6 : 5);
@@ -73,7 +102,7 @@ export async function buildMealReportXlsx(report: MealReport): Promise<Uint8Arra
       return textCell(ref, value, column === 16 ? 8 : 4);
     }).join("")}</row>`);
   });
-  const widths = [38, 18, 31, 31, 13, 15, 17, 15, 15, 17, 20, 38, 18, 16, 29, 17, 80, 30, 46];
+  const widths = [38, 18, 31, 31, 13, 15, 17, 15, 15, 17, 20, 38, 18, 16, 29, 17, 80, 30, 46, 44, 44];
   const lastCell = cellName(headers.length - 1, rows.length + 10);
   const merged = [[1, 2], [1, 3], [1, 4], [0, 6], [0, 7], [0, 8]].map(([first, row]) =>
     `<mergeCell ref="${cellName(first, row)}:${cellName(headers.length - 1, row)}"/>`).join("");
@@ -88,7 +117,7 @@ export async function buildMealReportXlsx(report: MealReport): Promise<Uint8Arra
 export async function buildMealReportPdf(report: MealReport): Promise<Blob> {
   const { run, rows, maskCpf, logo, filters, currentRates, rates } = report;
   const previewRun = report.preview && isMealPreviewRun(run) ? run : null;
-  const title = previewRun ? "TechNET - Vale Alimentação · PRÉVIA" : "TechNET - Vale Alimentação";
+  const title = reportTitle(run, Boolean(previewRun));
   const month = run.benefit_month.slice(0, 7);
   if (!rows.length || !logo.length) throw new Error("O relatório precisa de funcionários e logotipo.");
   const [pdfModule, fontModule] = await Promise.all([import("pdfmake/build/pdfmake"), import("pdfmake/build/vfs_fonts")]);
@@ -126,17 +155,17 @@ export async function buildMealReportPdf(report: MealReport): Promise<Blob> {
     content.push({ table: { headerRows: 2, dontBreakRows: true, widths: ["*", 64, 70, 70, 28, 40, 34, 34, 34, 48, 64], body }, layout: { hLineWidth: (index: number) => index < 3 ? 0.6 : 0.3, vLineWidth: () => 0, hLineColor: () => "#dddddd", paddingLeft: () => 4, paddingRight: () => 4, paddingTop: () => 5, paddingBottom: () => 5 }, margin: [0, 0, 0, 14] });
   }
   return pdfmake.createPdf({ pageSize: "A4", pageOrientation: "landscape", pageMargins: [28, 105, 28, 34], defaultStyle: { font: "Roboto", fontSize: 8, lineHeight: 1.15 }, info: { title: `${previewRun ? "Prévia · " : ""}Vale Alimentação ${monthLabel(run.benefit_month)}`, author: "RH TechNET", subject: "Apuração de ocorrências, valores diários, cálculos e pendências por funcionário" },
-    header: () => ({ margin: [28, 20, 28, 0], columns: [{ image: logoUrl, width: 42 }, { width: "*", stack: [{ text: title, fontSize: 16, bold: true, color: "#991b1b" }, { text: `Benefício: ${monthLabel(run.benefit_month)}. Ocorrências: ${dateLabel(run.period_start)} a ${dateLabel(run.period_end)}.`, fontSize: 10 }, { text: `Consulta em ${timeLabel(run.completed_at)} por ${run.triggered_by_name}. Dados até ${dateLabel(run.queried_through)}.`, fontSize: 8 }, { text: `${run.status === "PARTIAL" ? "Consulta parcial" : "Consulta concluída"}. Versão: ${run.id}`, fontSize: 7, color: "#666666" }] }], columnGap: 12 }),
+    header: () => ({ margin: [28, 20, 28, 0], columns: [{ image: logoUrl, width: 42 }, { width: "*", stack: [{ text: title, fontSize: 16, bold: true, color: "#991b1b" }, { text: reportPeriod(run), fontSize: 10 }, { text: `Consulta em ${timeLabel(run.completed_at)} por ${run.triggered_by_name}. Dados até ${dateLabel(run.queried_through)}.`, fontSize: 8 }, { text: `${run.status === "PARTIAL" ? "Consulta parcial" : "Consulta concluída"}. Versão: ${run.id}`, fontSize: 7, color: "#666666" }] }], columnGap: 12 }),
     footer: (page: number, total: number) => ({ margin: [28, 10, 28, 0], columns: [{ text: "RH TechNET - Dados de funcionários. Consulte os cálculos e pendências desta versão.", fontSize: 7 }, { text: `Página ${page} de ${total}`, alignment: "right", fontSize: 8 }] }), content,
   }).getBlob();
 }
 
 export async function exportMealReport(run: MealRun, rows: MealRow[], maskCpf: boolean, kind: "pdf" | "xlsx", filters: string, currentRates = false, rates?: MealRateVersion[], preview = false) {
-  const response = await fetch("/logo-empresa-ui.png");
+  const [response, events] = await Promise.all([fetch("/logo-empresa-ui.png"), kind === "xlsx" ? listMealEvents(run.id) : Promise.resolve(undefined)]);
   if (!response.ok) throw new Error("Não foi possível carregar o logotipo do relatório.");
   const isPreview = preview && isMealPreviewRun(run);
-  const logo = new Uint8Array(await response.arrayBuffer()), report = { run, rows, maskCpf, logo, filters, currentRates, rates, preview: isPreview };
-  const filename = `Vale_Alimentacao_${isPreview ? "PREVIA_" : ""}${run.benefit_month.slice(0, 7)}_${run.period_start}_${run.period_end}.${kind}`;
+  const logo = new Uint8Array(await response.arrayBuffer()), report = { run, rows, maskCpf, logo, filters, currentRates, rates, preview: isPreview, events };
+  const filename = `Vale_Alimentacao_${run.early_closed ? `ANTECIPADO_${run.queried_through}_` : isPreview ? "PREVIA_" : ""}${run.benefit_month.slice(0, 7)}_${run.period_start}_${run.period_end}.${kind}`;
   if (kind === "pdf") downloadFile(await buildMealReportPdf(report), filename, "application/pdf");
   else downloadFile(await buildMealReportXlsx(report), filename, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
 }

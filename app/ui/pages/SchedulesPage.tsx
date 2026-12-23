@@ -24,7 +24,7 @@ const errorMessage = (error: unknown, fallback: string) => error instanceof Erro
 const orderedOptions = (values: string[]) => [...new Set(values)]
   .sort((a, b) => scheduleScopeLabel(a).localeCompare(scheduleScopeLabel(b), "pt-BR"));
 
-export function SchedulesPage() {
+export function SchedulesPage({ active = true }: { active?: boolean } = {}) {
   const [month, setMonth] = useState(currentMonth);
   const [loaded, setLoaded] = useState<LoadResult | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -146,7 +146,7 @@ export function SchedulesPage() {
       {notice && <p className={`rh-schedule-notice ${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>{notice.text}</p>}
       {currentLoad?.error && !notice && <p className="rh-schedule-notice error" role="alert">{currentLoad.error}</p>}
     </section>
-    {linksOpen&&snapshot&&<ScheduleLinksDialog snapshot={snapshot} onClose={()=>setLinksOpen(false)}/>}
+    {active&&linksOpen&&snapshot&&<ScheduleLinksDialog snapshot={snapshot} onClose={()=>setLinksOpen(false)}/>}
 
     {loading && <p className="rh-schedule-caption" role="status">Carregando a escala salva no RH…</p>}
     {!snapshot && currentLoad && !currentLoad.error && !notice && <section className="surface">
@@ -230,6 +230,6 @@ export function SchedulesPage() {
       </div>}
       {visibleRows.length === 0 && <EmptyState icon={<CalendarDays />} title="Nenhum colaborador nos filtros" description="Altere os filtros para ver outros registros da competência." />}
     </section>}
-    {calendar && <ScheduleCalendarDialog {...calendar} onClose={() => setCalendar(null)} />}
+    {active && calendar && <ScheduleCalendarDialog {...calendar} onClose={() => setCalendar(null)} />}
   </div>;
 }
