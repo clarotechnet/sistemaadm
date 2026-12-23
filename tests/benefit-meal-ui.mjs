@@ -20,6 +20,8 @@ Object.assign(employees[2], { department: "TECNICA AFASTADO" });
 Object.assign(employees[3], { job_title: "SUPERVISOR DE VENDAS AFASTADO" });
 const apprentice = Object.assign(employees[5], { department: "RH/DP", job_title: "APRENDIZ AUX ADM" });
 const runs = [], stored = new Map(), storedEvents = new Map(), errors = [], unexpected = [], calls = [], passed = [];
+const detailRequests = [];
+let detailPauseAfter = 1;
 const workdayOverrides = new Map();
 let version = 0, missingSchema = false, syncFailure = false, legacyFunction = false, missingRateSchema = false, conflictRates = false;
 let rateRevision=mealRateDefinitions.length;
@@ -71,7 +73,11 @@ await context.route("**/*", async route => {
       assert.ok(configuration.employeeIds.length <= 4);
       const snapshot=stored.get(configuration.runId);
       assert.ok(snapshot?.length);
-      const rows=configuration.employeeIds.map(id=>{
+      detailRequests.push(configuration);
+      const paused = detailPauseAfter !== null;
+      const employeeIds = paused ? configuration.employeeIds.slice(0, detailPauseAfter) : configuration.employeeIds;
+      detailPauseAfter = null;
+      const rows=employeeIds.map(id=>{
         const person=snapshot.find(row=>row.employee_id===id);
         const checkedAt="2026-11-25T16:00:00Z";
         const absences=id===employees[2].id
@@ -81,7 +87,7 @@ await context.route("**/*", async route => {
         person.quark_details=details;
         return {employee_id:id,details};
       });
-      return reply({rows});
+      return reply({rows, ...(paused ? { paused: "O QuarkRH limitou as consultas. Aguarde um pouco e consulte os dados que faltam." } : {})});
     }
     if(configuration.action==='save_rates') {
       if(conflictRates) return reply({error:'Os valores mudaram durante a edição. Recarregue antes de salvar'},409);
@@ -98,12 +104,17 @@ await context.route("**/*", async route => {
     events.push({ employee_id: employees[2].id, event_type: "ATESTADO", source_id: "test-licensed-medical", start_date: "2026-07-03", end_date: "2026-10-30", hours: null });
     events.push({ employee_id: employees[4].id, event_type: "FALTA", source_id: "test-rh-absence", start_date: "2026-11-01", end_date: "2026-11-01", hours: 8 }, { employee_id: employees[4].id, event_type: "ATESTADO", source_id: "test-rh-medical", start_date: "2026-11-02", end_date: "2026-11-03", hours: 8 });
     const coverage = [{ unit_id: "u1", absence_ok: true, medical_ok: true, issues: [], employee_issues: {} }];
+    const previousDetails = new Map();
+    for (const prior of runs) for (const row of stored.get(prior.id) ?? []) {
+      if (row.quark_details?.benefit && row.quark_details?.absences) previousDetails.set(row.employee_id, row.quark_details);
+    }
     runs.push({ id, period_start: input.start, period_end: input.end, benefit_month: "2026-12-01", queried_through: input.end, status: "SUCCESS", triggered_by_name: "RH Teste", started_at: `2026-11-25T1${version}:00:00Z`, completed_at: `2026-11-25T1${version}:01:00Z`, employee_count: employees.length, coverage, warnings: [], error_message: null });
     const snapshot = buildMealRows(employees, events, coverage, period,{rates:selectMealRateVersions(rateVersions,'2026-12'),benefitMonth:'2026-12'})
       .map(row => {
         const base = row.employee_id === employees[0].id ? { ...row, schedule_work_days: 19, planned_days_source: "MANUAL" } : row;
         const adjustment = workdayOverrides.get(`2026-12/${row.employee_id}`)?.days;
-        return { ...applyMealManualDays(base, adjustment), run_id: id, snapshot_employee_id: row.employee_id };
+        return { ...applyMealManualDays(base, adjustment), run_id: id, snapshot_employee_id: row.employee_id,
+          quark_details: previousDetails.has(row.employee_id) ? structuredClone(previousDetails.get(row.employee_id)) : null };
       });
     if (version === 1) Object.assign(snapshot.find(row => row.employee_id === apprentice.id), {
       rate_group: "GERAL", daily_value: 20, payable_days: null, amount_due: null, calculation_status: "PENDING",
@@ -165,6 +176,24 @@ try {
   assert.deepEqual(calls, []);
   await sync();
   assert.deepEqual(calls, ["sync-benefit-meal"]);
+  assert.equal(detailRequests.length, 1, "The first update automatically starts the details consultation");
+  assert.equal(detailRequests[0].runId, runs[0].id);
+  assert.equal(detailRequests[0].employeeIds.length, 4);
+  const firstChecked = detailRequests[0].employeeIds[0];
+  assert.ok(stored.get(runs[0].id).find(row => row.employee_id === firstChecked).quark_details?.absences);
+  const resumeDetails = panel().getByRole("button", { name: "Retomar todos os detalhes pendentes", exact: true });
+  await resumeDetails.waitFor();
+  assert.match(await panel().locator(".meal-update-progress").innerText(), /QuarkRH limitou as consultas/);
+  detailPauseAfter = 0;
+  const retryResponse = page.waitForResponse(response => response.url().endsWith("/functions/v1/sync-benefit-meal") && response.request().postDataJSON()?.action === "quark_details");
+  await resumeDetails.click();
+  await retryResponse;
+  await resumeDetails.waitFor();
+  assert.equal(detailRequests.length, 2);
+  assert.equal(detailRequests[1].runId, runs[0].id);
+  assert.ok(!detailRequests[1].employeeIds.includes(firstChecked), "Resuming skips the details already saved");
+  assert.equal(calls.length, 1, "Resuming details does not recalculate occurrences");
+  passed.push("one update starts the detail batches automatically, API pauses preserve saved progress and resume targets only pending employees");
   assert.equal(stored.get(runs[0].id).length, 61);
   assert.equal(await table().locator("tbody tr").first().locator('[data-metric="absence"]').innerText(), "1");
   assert.match(await table().locator("tbody tr").first().innerText(), /A definir|Pendente/);
@@ -345,9 +374,9 @@ try {
   await rolePopup.getByRole("button",{name:"Concluir",exact:true}).click();
   await choose("Situação do funcionário",[]);
   assert.match(await panel().locator(".meal-table-note").innerText(),/61 funcionário/);
-  assert.match(await detailCoverage.innerText(), /2 de 61 .* 59 a consultar\./);
+  assert.match(await detailCoverage.innerText(), /3 de 61 .* 58 a consultar\./);
   await choose("Tipo de afastamento", ["Não consultado"]);
-  assert.match(await panel().locator(".meal-table-note").innerText(), /^59 funcionário/);
+  assert.match(await panel().locator(".meal-table-note").innerText(), /^58 funcionário/);
   await choose("Tipo de afastamento", []);
   passed.push("Quark benefit and absence filters match individual options, combine across columns, and apply to exports and unchecked rows");
   passed.push("searchable sector/job multi-select isolates away roles, resets pagination, combines with existing filters and limits XLSX/PDF exports");
@@ -379,8 +408,14 @@ try {
   const pdf = await PDFDocument.load(await readFile("tmp/meal-qa/report.pdf")); assert.ok(pdf.getPageCount() > 1);
   passed.push("source events, pagination, filter-aware exports, real styled XLSX and multi-page branded PDF include all filtered rows");
 
+  const missingBeforeUpdate = stored.get(runs[0].id).filter(row => !row.quark_details?.benefit || !row.quark_details?.absences).map(row => row.employee_id).sort();
+  await panel().getByLabel("Pesquisar funcionário ou CPF").fill("ANA TESTE");
   await sync();
   assert.equal(runs.length, 2); assert.equal(stored.get(runs[0].id)[0].absence_days, 1);
+  assert.deepEqual(detailRequests.filter(request => request.runId === runs[1].id).flatMap(request => request.employeeIds).sort(), missingBeforeUpdate);
+  assert.equal(stored.get(runs[1].id).filter(row => row.quark_details?.benefit && row.quark_details?.absences).length, employees.length);
+  await panel().getByLabel("Pesquisar funcionário ou CPF").fill("");
+  passed.push("the update completes all missing details even when the table is filtered and reuses previous complete consultations");
   assert.equal(stored.get(runs[1].id).find(row => row.employee_id === apprentice.id).amount_due, 0);
   await panel().getByRole("tab", { name: "Histórico de consultas" }).click();
   await panel().locator(".meal-history tbody tr").last().getByRole("button", { name: "Consultar versão" }).click();

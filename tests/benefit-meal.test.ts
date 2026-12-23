@@ -8,6 +8,7 @@ import { mealDaysFromSchedules } from "../supabase/functions/_shared/meal-schedu
 import { scheduleMonthDates } from "../supabase/functions/_shared/schedule-calendar.ts";
 import { createMealRequester, extractMealAbsences, extractMealMedical, fetchMealUnit, mealDuration } from "../supabase/functions/sync-benefit-meal/quark.ts";
 import { buildMealReportXlsx } from "../src/services/benefit-meal-export";
+import { mealPaymentDisplay, mealPaymentSummary, mealPreviewWindow } from "../src/modules/benefits/meal-preview";
 import type { MealRun } from "../src/services/benefit-meal";
 
 const bounds = { start: "2026-10-26", end: "2026-11-25" };
@@ -166,6 +167,44 @@ test("no final payment is guessed for open periods, unavailable sources, overlap
   assert.match(mealCalculationNote({ ...variants[0], calculation_version: null, calculation_status: null, calculation_notes: [] }), /Consulta anterior sem cálculo/);
 });
 
+test("open-period estimates use only known deductions and saved or manually adjusted workdays", () => {
+  const through = "2026-11-15";
+  const period = mealPeriod(bounds.start, bounds.end);
+  const run = { period_end: period.end, queried_through: through };
+  const options = { periodEnd: period.end };
+  const events = [event("FALTA", "2026-11-01"), event("ATESTADO", "2026-11-14", "2026-11-20")];
+  const [open] = buildMealRows([employee], events, [coverage], { start: bounds.start, end: through }, options);
+  const scheduled = applyMealManualDays(applyMealManualDays({ ...open, schedule_work_days: 19 }, 20), undefined);
+  const adjusted = applyMealManualDays(scheduled, 20);
+  assert.equal(scheduled.planned_days_source, "ESCALA");
+  assert.equal(scheduled.deduction_days, 3);
+  assert.equal(scheduled.amount_due, null);
+  assert.equal(adjusted.amount_due, null);
+  assert.deepEqual(mealPaymentDisplay(scheduled, run), { payableDays: 16, amount: 400, estimated: true });
+  assert.deepEqual(mealPaymentDisplay(adjusted, run), { payableDays: 17, amount: 425, estimated: true });
+  assert.deepEqual(mealPaymentDisplay(applyMealManualDays(scheduled, 0), run), { payableDays: 0, amount: 0, estimated: true });
+
+  const [fixed] = buildMealRows([{ ...employee, department: "ESTOQUE", job_title: "Estoquista", external_unit_name: "RECIFE" }], events, [coverage], { start: bounds.start, end: through }, options);
+  assert.equal(fixed.amount_due, null);
+  assert.deepEqual(mealPaymentDisplay(fixed, run), { payableDays: 19, amount: 437, estimated: true });
+  const [apprentice] = buildMealRows([{ ...employee, job_title: "APRENDIZ" }], [], [], { start: bounds.start, end: through }, options);
+  assert.deepEqual(mealPaymentDisplay(apprentice, run), { payableDays: 0, amount: 0, estimated: false });
+  for (const pending of [open, { ...scheduled, daily_value: null }, { ...scheduled, absence_days: null },
+    { ...scheduled, overlap_days: 1 }, { ...scheduled, deduction_days: null }, { ...scheduled, issues: ["Consulta incompleta"] },
+    { ...scheduled, employment_status: "DESLIGADO" }, { ...scheduled, calculation_version: null },
+    { ...scheduled, calculation_notes: [...scheduled.calculation_notes!, "Exige conferência"] }]) {
+    assert.deepEqual(mealPaymentDisplay(pending, run), { payableDays: null, amount: null, estimated: false });
+  }
+  assert.deepEqual(mealPaymentDisplay(scheduled), { payableDays: null, amount: null, estimated: false });
+  assert.deepEqual(mealPaymentDisplay(scheduled, { ...run, queried_through: period.end }), { payableDays: null, amount: null, estimated: false });
+  assert.deepEqual(mealPaymentSummary([scheduled, fixed, apprentice, open], run), { calculated: 1, estimated: 2, pending: 1, total: 837 });
+  assert.deepEqual(mealPreviewWindow(period, "2026-11-22", run), { daysRemaining: 3, updateThrough: "2026-11-22" });
+  assert.deepEqual(mealPreviewWindow(period, "2026-11-26", run), { daysRemaining: 0, updateThrough: period.end });
+  assert.equal(mealPreviewWindow(period, "2026-11-26", { ...run, queried_through: period.end }), null);
+  assert.equal(mealPreviewWindow(period, "2026-10-25", null), null);
+  assert.deepEqual(mealPreviewWindow(period, "2026-11-22", null), { daysRemaining: 3, updateThrough: "2026-11-22" });
+});
+
 test("apprentice jobs get a definite zero even with an open period or a fixed Recife rate", () => {
   const person = { ...employee, department: "RH/DP", job_title: "Aprendiz Aux Adm", external_unit_name: "DMV - RECIFE" };
   const [closed] = buildMealRows([person], [event("FALTA", "2026-11-01")], [coverage], bounds);
@@ -306,6 +345,29 @@ test("branded XLSX preserves all rows, text CPF, real dates, numeric zero and un
   const historySheet = XLSX.read(await buildMealReportXlsx({ run, rows: [legacy], maskCpf: false, logo, filters: "Todos" }), { type: "array" }).Sheets["Vale Alimentação"];
   assert.equal(historySheet.J11?.v ?? null, null); assert.doesNotMatch(historySheet.Q11.v, /Diária de referência/);
   assert.equal(legacy.daily_value, null);
+});
+
+test("preliminary XLSX marks estimated columns and preserves pending cells in the saved version", async () => {
+  const through = "2026-11-20";
+  const run = { id: "preview-run", period_start: bounds.start, period_end: bounds.end, benefit_month: "2026-12-01", queried_through: through, status: "SUCCESS", completed_at: "2026-11-20T15:00:00Z", triggered_by_name: "RH Teste", warnings: [] } as unknown as MealRun;
+  const [pending] = buildMealRows([employee], [event("FALTA", "2026-11-10")], [coverage], { start: bounds.start, end: through }, { periodEnd: bounds.end });
+  const estimated = applyMealManualDays(pending, 19);
+  const logo = new Uint8Array(await readFile(new URL("../public/logo-empresa-ui.png", import.meta.url)));
+  const report = { run, rows: [estimated, pending], maskCpf: true, logo, filters: "Todos" };
+  const sheet = XLSX.read(await buildMealReportXlsx({ ...report, preview: true }), { type: "array" }).Sheets["Vale Alimentação"];
+  assert.match(sheet.B2.v, /PRÉVIA/);
+  assert.match(sheet.A8.v, /Total estimado/);
+  assert.equal(sheet.I10.v, "Dias estimados a pagar");
+  assert.equal(sheet.K10.v, "Valor estimado (R$)");
+  assert.equal(sheet.I11.v, 18);
+  assert.equal(sheet.K11.v, 450);
+  assert.equal(sheet.K11.t, "n");
+  assert.match(sheet.Q11.v, /Prévia com ocorrências consultadas até 20\/11\/2026/);
+  assert.equal(sheet.K12?.v ?? null, null);
+  const history = XLSX.read(await buildMealReportXlsx(report), { type: "array" }).Sheets["Vale Alimentação"];
+  assert.equal(history.K11?.v ?? null, null);
+  assert.equal(history.K10.v, "Valor a receber (R$)");
+  assert.equal(estimated.amount_due, null);
 });
 
 test("persistence is additive, RH-only and service-only; browser never holds provider credentials", async () => {

@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ChevronLeft, ChevronRight, FileDown, FileSpreadsheet, History, RefreshCw, Search, X } from "lucide-react";
-import { applyMealApprenticeRule, applyMealManualDays, canEditMealDays, defaultMealPeriod, mealCalculationNote, mealDailyRate, mealGroupLabels, mealPeriod, mealPeriodForBenefitMonth, mealPlannedDaysLabel, mealPlannedDaysSourceLabel, mealQuarkDetailsPending, mealQuarkLabels, mealQuarkValues, mealUnitNeedsRetry, MEAL_QUARK_BATCH_SIZE, normalizeMealText, type MealEvent, type MealRow } from "../../../supabase/functions/_shared/meal-domain";
+import { applyMealApprenticeRule, applyMealManualDays, canEditMealDays, defaultMealPeriod, mealCalculationNote, mealDailyRate, mealGroupLabels, mealPeriod, mealPeriodForBenefitMonth, mealPlannedDaysLabel, mealPlannedDaysSourceLabel, mealQuarkDetailsPending, mealQuarkLabels, mealQuarkValues, mealToday, mealUnitNeedsRetry, MEAL_QUARK_BATCH_SIZE, normalizeMealText, type MealEvent, type MealPeriod, type MealRow } from "../../../supabase/functions/_shared/meal-domain";
 import { isMealMonth, type MealRateVersion } from "../../../supabase/functions/_shared/meal-policy";
 import { listMealRates } from "../../../src/services/meal-rates";
 import { consultMealQuarkDetails, currentMealEmployees, listMealEmployeeEvents, listMealRows, listMealRuns, listMealWorkdayOverrides, saveMealWorkdayOverride, syncMealPeriod, type MealRun } from "../../../src/services/benefit-meal";
 import { exportMealReport } from "../../../src/services/benefit-meal-export";
+import { isMealPreviewRun, mealPaymentDisplay, mealPaymentSummary, mealPreviewWindow } from "../../../src/modules/benefits/meal-preview";
 import { formatCpf } from "../../../src/utils/cpf";
 import { MetricCard, StatusBadge } from "../components/Common";
 import { MultiSelectFilter } from "../components/MultiSelectFilter";
@@ -25,6 +26,7 @@ const situationOptions = [{ value: "ATIVO", label: "Ativos" }, { value: "DESLIGA
 const currency = (value: number) => value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const pendingReason = (row: MealRow) => row.calculation_version == null ? "Consulta anterior às regras atuais" : row.issues.length ? "Conferir ocorrências" : row.daily_value === null ? "Regra a definir" : row.planned_work_days === null ? "Dias de trabalho a definir" : "Aguardando fechamento / conferência";
 const roleKey = (row: MealRow) => JSON.stringify([String(row.department ?? "").trim(), String(row.job_title ?? "").trim()]);
+type LoadedMealRun = { run: MealRun; rows: MealRow[]; revision: number };
 const roleLabel = (value: string) => {
   const [department, job] = JSON.parse(value) as [string, string];
   return `${department || "Setor não informado"} · ${job || "Cargo não informado"}`;
@@ -34,10 +36,67 @@ function quarkFilterOptions(labels: string[], selected: string[]) {
   return [...unique.values()].sort((a, b) => a.localeCompare(b, "pt-BR")).map(label => ({ value: label, label }));
 }
 
+function MealPreviewNotice({ period, preview, run, open, canUpdate, onOpen, onClose, onUpdate }: {
+  period: MealPeriod;
+  preview: NonNullable<ReturnType<typeof mealPreviewWindow>>;
+  run: MealRun | null;
+  open: boolean;
+  canUpdate: boolean;
+  onOpen: () => void;
+  onClose: () => void;
+  onUpdate: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, [open]);
+  const countdown = preview.daysRemaining > 0
+    ? `${preview.daysRemaining === 1 ? "Falta 1 dia" : `Faltam ${preview.daysRemaining} dias`} para o fechamento em ${dateLabel(period.end)}.`
+    : `Fechamento previsto para ${dateLabel(period.end)}. Atualização pendente.`;
+  const updatedAt = run?.completed_at ? timeLabel(run.completed_at) : "Nenhuma consulta salva";
+  const consultedThrough = run ? dateLabel(run.queried_through) : "A consultar";
+  return <>
+    <section className="meal-preview-notice" aria-label="Aviso da prévia">
+      <AlertTriangle size={20} aria-hidden="true" />
+      <div>
+        <strong>Prévia do Vale Alimentação · {countdown}</strong>
+        <p>Última atualização: {updatedAt} · Ocorrências consultadas até: {consultedThrough}{run?.status === "PARTIAL" ? " · Consulta parcial" : ""}.</p>
+      </div>
+      <button type="button" className="button secondary" disabled={!canUpdate} onClick={onOpen}>Ver aviso</button>
+    </section>
+    {open && <dialog ref={dialog} className="meal-preview-dialog" aria-labelledby="meal-preview-title"
+      onCancel={event => { event.preventDefault(); onClose(); }}>
+      <div className="section-header">
+        <div><h3 id="meal-preview-title">Prévia do Vale Alimentação</h3><p>Benefício de {monthLabel(period.benefitMonth)}</p></div>
+        <button type="button" className="icon-plain" aria-label="Fechar aviso da prévia" onClick={onClose}><X size={18} /></button>
+      </div>
+      <div className="meal-preview-dialog-body">
+        <div className="meal-preview-countdown"><AlertTriangle size={20} aria-hidden="true"/><strong>{countdown}</strong></div>
+        <dl className="meal-preview-facts">
+          <div><dt>Última atualização</dt><dd>{updatedAt}</dd></div>
+          <div><dt>Ocorrências consultadas até</dt><dd>{consultedThrough}</dd></div>
+          <div><dt>Nova consulta até</dt><dd>{dateLabel(preview.updateThrough)}</dd></div>
+        </dl>
+        <p>A prévia usa os dias previstos do mês do benefício, descontando as faltas e atestados já consultados. Os valores podem mudar até o fechamento.</p>
+        {run?.status === "PARTIAL" && <p className="meal-warning">Há consultas pendentes. A prévia considera somente os funcionários com os dados completos.</p>}
+        <div className="form-actions">
+          <button type="button" className="button secondary" onClick={onClose}>{run ? "Ver prévia salva" : "Ver período"}</button>
+          <button type="button" className="button primary" disabled={!canUpdate} onClick={() => { onClose(); onUpdate(); }}><RefreshCw size={16} />Atualizar até {dateLabel(preview.updateThrough)}</button>
+        </div>
+      </div>
+    </dialog>}
+  </>;
+}
+
 export function MealBenefitModule() {
   const app = useApp();
   const initial = useMemo(() => defaultMealPeriod(), []);
   const [start, setStart] = useState(initial.start), [end, setEnd] = useState(initial.end);
+  const [today, setToday] = useState(() => mealToday());
+  const [previewNotice, setPreviewNotice] = useState<{ period: string; open: boolean } | null>(null);
   const [tab, setTab] = useState<"period" | "history">("period");
   const [run, setRun] = useState<MealRun | null>(null), [attempt, setAttempt] = useState<MealRun | null>(null);
   const [lastComplete,setLastComplete]=useState<MealRun|null>(null);
@@ -56,28 +115,43 @@ export function MealBenefitModule() {
   const [page, setPage] = useState(1), [exporting, setExporting] = useState(false);
   const [detail, setDetail] = useState<MealRow | null>(null), [events, setEvents] = useState<MealEvent[]>([]), [eventError, setEventError] = useState("");
   const [historyMore, setHistoryMore] = useState(false), [historyBusy, setHistoryBusy] = useState(false);
-  const [quarkProgress, setQuarkProgress] = useState<{ processed: number; total: number } | null>(null);
+  const [quarkProgress, setQuarkProgress] = useState<{ processed: number; total: number; stopping?: boolean } | null>(null);
   const [quarkMessage, setQuarkMessage] = useState("");
   const quarkRequest = useRef<{ stopped: boolean } | null>(null);
   const revision = useRef(0), historyRevision = useRef(0), syncLock = useRef(false);
   const period = useMemo(() => { try { return mealPeriod(start, end); } catch { return null; } }, [start, end]);
   const benefitMonth = period && isMealMonth(period.benefitMonth) ? period.benefitMonth : "";
   const periodLocked = syncing || !!quarkProgress;
+  const viewingDifferentPeriod = Boolean(run && (run.period_start !== start || run.period_end !== end));
+  const previewWindow = tab === "period" && period && !viewingDifferentPeriod ? mealPreviewWindow(period, today, run) : null;
+  const previewRun = previewWindow && isMealPreviewRun(run) ? run : null;
+  const previewKey = `${start}/${end}`;
+  const canUpdatePreview = !loading && !periodLocked && backendReady;
+  const previewNoticeOpen = previewNotice?.period === previewKey ? previewNotice.open : Boolean(previewRun);
+  useEffect(() => {
+    const update = () => setToday(mealToday());
+    const timer = window.setInterval(update, 60000);
+    window.addEventListener("focus", update);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", update); };
+  }, []);
 
-  const load = useCallback((preferredId?: string) => {
+  const load = useCallback((preferredId?: string): Promise<LoadedMealRun | null> => {
     const request = ++revision.current;
-    if (!period) return Promise.resolve();
-    const policy = listMealRates(period.benefitMonth).then(data => ({ data: data as MealRateVersion[] | undefined, error: "" })).catch(caught => ({ data: (caught as { needsInstall?: boolean })?.needsInstall ? undefined : [] as MealRateVersion[], error: caught instanceof Error ? caught.message : "Não foi possível carregar os valores." }));
-    return Promise.all([listMealRuns(period), policy, listMealWorkdayOverrides(period.benefitMonth)]).then(async ([runs, policy, overrides]) => {
-      if (request !== revision.current) return;
+    if (!period) return Promise.resolve(null);
+    const policyRequest = listMealRates(period.benefitMonth).then(data => ({ data: data as MealRateVersion[] | undefined, error: "" })).catch(caught => ({ data: (caught as { needsInstall?: boolean })?.needsInstall ? undefined : [] as MealRateVersion[], error: caught instanceof Error ? caught.message : "Não foi possível carregar os valores." }));
+    return Promise.all([listMealRuns(period), policyRequest, listMealWorkdayOverrides(period.benefitMonth)]).then(async ([runs, policy, overrides]) => {
+      if (request !== revision.current) return null;
       const saved = runs.find(item => item.id === preferredId && ["SUCCESS", "PARTIAL"].includes(item.status)) ?? runs.find(item => ["SUCCESS", "PARTIAL"].includes(item.status));
       const data = saved ? await listMealRows(saved.id) : await currentMealEmployees(period, policy.data);
-      if (request === revision.current) { setRun(saved ?? null); setAttempt(runs[0] ?? null); setLastComplete(runs.find(item=>item.status==="SUCCESS")??null);setRows(data); setPage(1); setRates(policy.data); setRateError(policy.error); setWorkdayOverrides(overrides); setBackendReady(true); }
+      if (request !== revision.current) return null;
+      setRun(saved ?? null); setAttempt(runs[0] ?? null); setLastComplete(runs.find(item=>item.status==="SUCCESS")??null);setRows(data); setPage(1); setRates(policy.data); setRateError(policy.error); setWorkdayOverrides(overrides); setBackendReady(true);
+      return saved ? { run: saved, rows: data, revision: request } : null;
     }).catch(async caught => {
       if (request === revision.current) {
         setError(caught instanceof Error ? caught.message : "Não foi possível carregar o período.");
         try { const preview = await currentMealEmployees(period); if (request === revision.current) setRows(preview); } catch { /* Keep the database error visible. */ }
       }
+      return null;
     }).finally(() => { if (request === revision.current) setLoading(false); });
   }, [period]);
   function prepareLoad(nextStart = start, nextEnd = end) {
@@ -93,7 +167,7 @@ export function MealBenefitModule() {
     setStart(next.start);
     setEnd(next.end);
   }
-  async function reload(preferredId?: string) { prepareLoad(); await load(preferredId); }
+  async function reload(preferredId?: string) { prepareLoad(); return load(preferredId); }
   useEffect(() => { void load(); return () => { revision.current += 1; }; }, [load]);
   useEffect(() => {
     if (tab !== "history") return;
@@ -138,11 +212,11 @@ export function MealBenefitModule() {
   const pages = Math.max(1, Math.ceil(filtered.length / 50)), visible = filtered.slice((Math.min(page, pages) - 1) * 50, Math.min(page, pages) * 50);
   const absence = filtered.reduce((sum, row) => sum + (row.absence_days ?? 0), 0), medical = filtered.reduce((sum, row) => sum + (row.medical_days ?? 0), 0);
   const unknownAbsence = filtered.filter(row => row.absence_days === null).length, unknownMedical = filtered.filter(row => row.medical_days === null).length;
-  const calculated = filtered.filter(row => row.calculation_status === "READY" && row.amount_due !== null);
+  const paymentSummary = mealPaymentSummary(filtered, previewRun);
   const detailPending = filtered.filter(mealQuarkDetailsPending).length;
+  const allDetailsPending = rows.filter(mealQuarkDetailsPending).length;
   const detailWithoutLink = filtered.filter(row => row.quark_details?.no_link).length;
   const detailChecked = filtered.length - detailPending - detailWithoutLink;
-  const total = calculated.reduce((sum, row) => sum + Math.round(row.amount_due! * 100), 0) / 100;
   const showsCurrentRates = tab === "period" && filtered.some(row => mealDailyRate(row, true, rates, period?.benefitMonth).preview);
   const resetPage = () => setPage(1);
 
@@ -162,41 +236,60 @@ export function MealBenefitModule() {
 
   async function sync(retryFrom?:string) {
     if (!period || !backendReady || syncLock.current || quarkRequest.current) return;
+    const initialRevision = revision.current;
     syncLock.current = true; setSyncing(true);
+    setPhase(retryFrom ? "Consultando unidades pendentes..." : "Consultando faltas e atestados...");
+    setPreviewNotice({ period: previewKey, open: false });
+    let saved: LoadedMealRun | null = null;
     try {
       const result = await syncMealPeriod(period, setPhase, retryFrom);
-      await reload(result.runId);
       app.addAudit({ operation: "Atualizou Vale Alimentação pelo QuarkRH", module: "Benefícios", result: `${dateLabel(period.start)} a ${dateLabel(period.end)}; benefício ${monthLabel(period.benefitMonth)}; ${result.rows} funcionário(s). Valores diários e pendências de cálculo salvos na versão.`, status: "SUCESSO", processedCount: result.rows });
-      app.toast("success", "Consulta salva no histórico", "Confira a cobertura e as pendências antes de usar os dados.");
+      if (initialRevision !== revision.current) return;
+      setTab("period");
+      const loaded = await reload(result.runId);
+      if (loaded?.run.id === result.runId && loaded.revision === revision.current) saved = loaded;
+      app.toast("success", "Apuração salva no histórico", saved?.rows.some(mealQuarkDetailsPending)
+        ? "Iniciando a consulta de benefícios e afastamentos pendentes."
+        : "Confira a cobertura e as pendências antes de usar os dados.");
     } catch (caught) { app.toast("error", "Não foi possível atualizar o Vale Alimentação", caught instanceof Error ? caught.message : undefined); }
     finally { syncLock.current = false; setSyncing(false); setPhase(""); }
+    if (saved) await consultRunDetails(saved.run, saved.rows, saved.revision);
   }
   async function consultDetails(selection: readonly MealRow[]) {
-    if (!run || tab !== "period" || loading || syncLock.current || quarkRequest.current) return;
+    if (!run || tab !== "period" || loading || syncLock.current) return;
+    await consultRunDetails(run, selection, revision.current);
+  }
+  async function consultRunDetails(targetRun: MealRun, selection: readonly MealRow[], scope: number) {
+    if (quarkRequest.current || scope !== revision.current) return;
     const targets = selection.filter(mealQuarkDetailsPending);
     if (!targets.length) return;
-    const scope = revision.current;
     const request = { stopped: false };
     quarkRequest.current = request;
     setQuarkProgress({ processed: 0, total: targets.length });
     setQuarkMessage("");
+    const remaining = new Set(targets.map(row => row.employee_id));
     let processed = 0;
     try {
       for (let offset = 0; offset < targets.length; offset += MEAL_QUARK_BATCH_SIZE) {
         if (request.stopped || scope !== revision.current) break;
         const batch = targets.slice(offset, offset + MEAL_QUARK_BATCH_SIZE);
-        const response = await consultMealQuarkDetails(run.id, batch.map(row => row.employee_id));
+        const response = await consultMealQuarkDetails(targetRun.id, batch.map(row => row.employee_id));
         if (scope !== revision.current) return;
         const results = new Map(response.rows.map(item => [item.employee_id, item.details]));
         setRows(current => current.map(row => results.has(row.employee_id)
           ? { ...row, quark_details: results.get(row.employee_id) }
           : row));
+        for (const item of response.rows) {
+          if (!mealQuarkDetailsPending({ quark_details: item.details })) remaining.delete(item.employee_id);
+        }
         processed += response.rows.length;
-        setQuarkProgress({ processed, total: targets.length });
-        if (response.paused) { setQuarkMessage(response.paused); return; }
+        setQuarkProgress({ processed, total: targets.length, stopping: request.stopped });
+        if (response.paused && remaining.size) { setQuarkMessage(response.paused); return; }
       }
       if (scope !== revision.current) return;
-      if (request.stopped) setQuarkMessage("Consulta pausada. Use o botão para continuar com os dados que faltam.");
+      if (!remaining.size) app.toast("success", "Consulta de detalhes concluída", `${processed} funcionário(s) verificado(s).`);
+      else if (request.stopped) setQuarkMessage("Consulta pausada. Use o botão para continuar com os dados que faltam.");
+      else setQuarkMessage(`${remaining.size} funcionário(s) ainda têm detalhes pendentes. Retome a consulta para verificá-los.`);
     } catch (error) {
       if (scope === revision.current) {
         const message = error instanceof Error ? error.message : "Não foi possível consultar benefícios e afastamentos.";
@@ -207,6 +300,11 @@ export function MealBenefitModule() {
       quarkRequest.current = null;
       setQuarkProgress(null);
     }
+  }
+  function pauseDetails() {
+    if (!quarkRequest.current) return;
+    quarkRequest.current.stopped = true;
+    setQuarkProgress(current => current ? { ...current, stopping: true } : null);
   }
   async function exportReport(kind: "pdf" | "xlsx") {
     if (!run) return;
@@ -221,13 +319,13 @@ export function MealBenefitModule() {
         quarkAbsences.length ? `Tipo de afastamento · ${quarkAbsences.join(", ")}` : "",
         query ? `Busca: ${query}` : "",
       ].filter(Boolean).join("; ");
-      await exportMealReport(run, filtered, app.settings.maskCpf, kind, filters, tab === "period", rates);
-      app.addAudit({ operation: `Exportou Vale Alimentação em ${kind.toUpperCase()}`, module: "Benefícios", result: `${filtered.length} funcionário(s), versão ${timeLabel(run.completed_at)}. ${calculated.length} calculado(s); ${filtered.length - calculated.length} pendente(s).`, status: "SUCESSO", processedCount: filtered.length });
+      await exportMealReport(run, filtered, app.settings.maskCpf, kind, filters, tab === "period", rates, Boolean(previewRun));
+      app.addAudit({ operation: `Exportou ${previewRun ? "prévia do " : ""}Vale Alimentação em ${kind.toUpperCase()}`, module: "Benefícios", result: `${filtered.length} funcionário(s), versão ${timeLabel(run.completed_at)}. ${paymentSummary.calculated} calculado(s) · ${paymentSummary.estimated} estimado(s) · ${paymentSummary.pending} pendente(s).`, status: "SUCESSO", processedCount: filtered.length });
     } catch (caught) { app.toast("error", "Não foi possível exportar", caught instanceof Error ? caught.message : undefined); }
     finally { setExporting(false); }
   }
   async function openHistory(item: MealRun) {
-    if (!["SUCCESS", "PARTIAL"].includes(item.status)) return;
+    if (syncLock.current || quarkRequest.current || !["SUCCESS", "PARTIAL"].includes(item.status)) return;
     const request = ++revision.current; setLoading(true); setError("");
     try {
       const data = await listMealRows(item.id);
@@ -237,10 +335,10 @@ export function MealBenefitModule() {
     } catch (caught) { if (request === revision.current) setError(caught instanceof Error ? caught.message : "Não foi possível abrir a versão."); }
     finally { if (request === revision.current) setLoading(false); }
   }
-  const viewingDifferentPeriod = Boolean(run && (run.period_start !== start || run.period_end !== end));
   const pendingUnits=run?.status==="PARTIAL"?run.coverage.filter(unit=>unit.roster_key&&mealUnitNeedsRetry(unit)).length:0;
   const hasFilters=Boolean(query||company.length||city.length||roles.length||quarkBenefits.length||quarkAbsences.length||status.length!==1||status[0]!=="ATIVO");
   const detailDaily = detail ? mealDailyRate(detail, tab === "period", rates, period?.benefitMonth) : null;
+  const detailPayment = detail ? mealPaymentDisplay(detail, previewRun) : null;
   const detailQuarkRow = detail ? rows.find(row => row.employee_id === detail.employee_id) ?? detail : null;
   const detailQuark = detailQuarkRow ? mealQuarkLabels(detailQuarkRow) : null;
   return <div className="stack-gap meal-benefit">
@@ -256,14 +354,29 @@ export function MealBenefitModule() {
           navigationLabels={["Mês anterior do benefício", "Próximo mês do benefício"]} />
         <label className="field"><span>Início das ocorrências</span><input type="date" value={start} disabled={periodLocked} onChange={event => { prepareLoad(event.target.value, end); setStart(event.target.value); }} /></label>
         <label className="field"><span>Fim das ocorrências</span><input type="date" value={end} disabled={periodLocked} onChange={event => { prepareLoad(start, event.target.value); setEnd(event.target.value); }} /></label>
-        <button type="button" className="button primary" disabled={periodLocked || loading || !period || !backendReady} onClick={() => void sync()}><RefreshCw size={16} className={syncing ? "spin" : ""} />{syncing ? phase : "Atualizar pelo QuarkRH"}</button>
+        <button type="button" className="button primary" disabled={periodLocked || loading || !period || !backendReady} onClick={() => void sync()}><RefreshCw size={16} className={periodLocked ? "spin" : ""} />{syncing ? phase : quarkProgress ? "Consultando detalhes..." : "Atualizar pelo QuarkRH"}</button>
       </div>
-      <p className="meal-help">Ao ajustar as datas, o benefício segue o mês seguinte ao fim do período. A atualização consulta todos os funcionários cadastrados.</p>
+      <p className="meal-help">Ao ajustar as datas, o benefício segue o mês seguinte ao fim do período. A atualização apura as ocorrências e consulta os detalhes pendentes de todos os funcionários.</p>
+      {quarkProgress && <div className="meal-update-progress">
+        <div role="status" className="meal-update-progress-body">
+          <strong>{quarkProgress.stopping ? "Pausando após o lote atual..." : "Consultando benefício e afastamento"}</strong>
+          <span>{quarkProgress.processed} de {quarkProgress.total} funcionário(s) processados.</span>
+          <progress aria-label="Progresso da consulta de detalhes" max={quarkProgress.total} value={quarkProgress.processed} />
+        </div>
+        <button type="button" className="button secondary" disabled={quarkProgress.stopping} onClick={pauseDetails}>Pausar consulta de detalhes</button>
+      </div>}
+      {tab === "period" && run && !quarkProgress && quarkMessage && <div className="meal-update-progress">
+        <div role="status" className="meal-update-progress-body"><strong>{quarkMessage}</strong>{allDetailsPending > 0 && <span>{allDetailsPending} funcionário(s) com detalhes pendentes na apuração.</span>}</div>
+        {allDetailsPending > 0 && <button type="button" className="button secondary" disabled={periodLocked || loading} onClick={() => void consultDetails(rows)}><RefreshCw size={16} /> Retomar todos os detalhes pendentes</button>}
+      </div>}
     </section>
-    {tab === "period" && period && <MealRatePanel month={period.benefitMonth} rates={rates} loading={loading || syncing || !!quarkProgress} error={rateError} onSaved={() => reload()} />}
-    <div className="meal-pending"><AlertTriangle size={20} /><div><strong>Dias previstos da competência do benefício</strong><p>Atualizar pelo QuarkRH inclui os dias das escalas salvas no RH. Use Editar dias para informar ou ajustar a quantidade por funcionário. Estoque/RH de Recife usa a base fixa. O valor aguarda a apuração completa das ocorrências.</p></div></div>
-    {tab === "history" && <section className="surface meal-history"><div className="section-header"><div><h3>Histórico de consultas</h3><p>Cada atualização preserva os dados anteriores, inclusive nome, setor e cargo na data da consulta.</p></div></div>{historyError && <p className="meal-error" role="alert">{historyError}</p>}<div className="table-scroll"><table className="data-table"><thead><tr><th>Ocorrências</th><th>Benefício</th><th>Atualizado em</th><th>Responsável</th><th>Funcionários</th><th>Situação</th><th>Ação</th></tr></thead><tbody>{history.map(item => <tr key={item.id}><td>{dateLabel(item.period_start)} a {dateLabel(item.period_end)}</td><td>{monthLabel(item.benefit_month)}</td><td>{timeLabel(item.completed_at)}</td><td>{item.triggered_by_name}</td><td>{item.employee_count}</td><td>{runLabel(item)}{item.error_message && <small>{item.error_message}</small>}</td><td><button className="button secondary" disabled={loading || !["SUCCESS", "PARTIAL"].includes(item.status)} onClick={() => void openHistory(item)}>Consultar versão</button></td></tr>)}</tbody></table></div>{!history.length && <div className="table-empty">{historyBusy ? "Carregando histórico..." : "Nenhuma consulta salva ainda."}</div>}{historyMore && <button className="button secondary" disabled={historyBusy} onClick={() => { setHistoryBusy(true); void listMealRuns(undefined, history.length).then(data => { setHistory(current => [...current, ...data]); setHistoryMore(data.length === 50); }).catch(caught => setHistoryError(caught instanceof Error ? caught.message : "Falha ao carregar.")).finally(() => setHistoryBusy(false)); }}>Carregar mais versões</button>}</section>}
-    {(error || !period) && <div className="meal-error" role="alert"><p>{error || "Informe um período válido, com início anterior ou igual ao fim (até 366 dias)."}</p><button className="button secondary" disabled={loading || syncing} onClick={() => void reload()}>Tentar carregar novamente</button></div>}
+    {period && previewWindow && !loading && <MealPreviewNotice period={period} preview={previewWindow} run={run}
+      open={canUpdatePreview && previewNoticeOpen} canUpdate={canUpdatePreview}
+      onOpen={() => setPreviewNotice({ period: previewKey, open: true })} onClose={() => setPreviewNotice({ period: previewKey, open: false })} onUpdate={() => void sync()} />}
+    {tab === "period" && period && <MealRatePanel month={period.benefitMonth} rates={rates} loading={loading || syncing || !!quarkProgress} error={rateError} onSaved={async () => { await reload(); }} />}
+    <div className="meal-pending"><AlertTriangle size={20} /><div><strong>Dias previstos da competência do benefício</strong><p>Atualizar pelo QuarkRH inclui os dias das escalas salvas no RH. Use Editar dias para informar ou ajustar a quantidade por funcionário. Estoque/RH de Recife usa a base fixa. {previewWindow ? "A prévia considera os descontos já apurados até a última consulta." : "O valor aguarda a apuração completa das ocorrências."}</p></div></div>
+    {tab === "history" && <section className="surface meal-history"><div className="section-header"><div><h3>Histórico de consultas</h3><p>Cada atualização preserva os dados anteriores, inclusive nome, setor e cargo na data da consulta.</p></div></div>{historyError && <p className="meal-error" role="alert">{historyError}</p>}<div className="table-scroll"><table className="data-table"><thead><tr><th>Ocorrências</th><th>Benefício</th><th>Atualizado em</th><th>Responsável</th><th>Funcionários</th><th>Situação</th><th>Ação</th></tr></thead><tbody>{history.map(item => <tr key={item.id}><td>{dateLabel(item.period_start)} a {dateLabel(item.period_end)}</td><td>{monthLabel(item.benefit_month)}</td><td>{timeLabel(item.completed_at)}</td><td>{item.triggered_by_name}</td><td>{item.employee_count}</td><td>{runLabel(item)}{item.error_message && <small>{item.error_message}</small>}</td><td><button className="button secondary" disabled={loading || periodLocked || !["SUCCESS", "PARTIAL"].includes(item.status)} onClick={() => void openHistory(item)}>Consultar versão</button></td></tr>)}</tbody></table></div>{!history.length && <div className="table-empty">{historyBusy ? "Carregando histórico..." : "Nenhuma consulta salva ainda."}</div>}{historyMore && <button className="button secondary" disabled={historyBusy} onClick={() => { setHistoryBusy(true); void listMealRuns(undefined, history.length).then(data => { setHistory(current => [...current, ...data]); setHistoryMore(data.length === 50); }).catch(caught => setHistoryError(caught instanceof Error ? caught.message : "Falha ao carregar.")).finally(() => setHistoryBusy(false)); }}>Carregar mais versões</button>}</section>}
+    {(error || !period) && <div className="meal-error" role="alert"><p>{error || "Informe um período válido, com início anterior ou igual ao fim (até 366 dias)."}</p><button className="button secondary" disabled={loading || periodLocked} onClick={() => void reload()}>Tentar carregar novamente</button></div>}
     <section className="surface meal-sync-info" role="status">
       {run ? <><strong>{tab === "history" ? "Versão consultada" : "Última consulta salva"}: {timeLabel(run.completed_at)} por {run.triggered_by_name}</strong><p>{dateLabel(run.period_start)} a {dateLabel(run.period_end)} · benefício {monthLabel(run.benefit_month)} · {runLabel(run)} · dados consultados até {dateLabel(run.queried_through)}.</p>{run.warnings.map((warning, index) => <p className="meal-warning" key={index}>{warning}</p>)}{viewingDifferentPeriod && <p className="meal-warning">Esta versão histórica tem período diferente dos campos acima. Alterar os campos ou usar a aba Apuração carrega a consulta mais recente.</p>}</> : <><strong>{loading ? "Carregando período..." : "Prévia do cadastro, ainda sem consulta salva para este período"}</strong><p>Faltas e atestados só recebem números após a consulta. Valores ausentes não são considerados zero.</p></>}
       {attempt?.status === "ERROR" && attempt.id !== run?.id && <p className="meal-warning">A tentativa mais recente falhou. A última versão disponível foi preservada.</p>}
@@ -286,7 +399,8 @@ export function MealBenefitModule() {
       <MetricCard label="FUNCIONÁRIOS" value={filtered.length} detail="ativos e desligados nos filtros" />
       <MetricCard label="FALTAS CONFIRMADAS" value={unknownAbsence === filtered.length && filtered.length ? "—" : absence} detail={`${unknownAbsence} funcionário(s) com consulta pendente`} tone="warning" />
       <MetricCard label="ATESTADOS CONFIRMADOS" value={unknownMedical === filtered.length && filtered.length ? "—" : medical} detail={`${unknownMedical} funcionário(s) com consulta pendente`} tone="warning" />
-      <MetricCard label="TOTAL CALCULADO" value={calculated.length ? currency(total) : "Pendente"} detail={`${calculated.length} calculado(s) · ${filtered.length - calculated.length} pendente(s) nos filtros`} />
+      <MetricCard label={previewWindow ? "TOTAL ESTIMADO" : "TOTAL CALCULADO"} value={paymentSummary.calculated + paymentSummary.estimated ? currency(paymentSummary.total) : "Pendente"}
+        detail={previewWindow ? `${paymentSummary.estimated} prévia(s) · ${paymentSummary.calculated} calculado(s) · ${paymentSummary.pending} pendente(s)` : `${paymentSummary.calculated} calculado(s) · ${paymentSummary.pending} pendente(s) nos filtros`} tone={previewWindow ? "warning" : "neutral"} />
     </div>
     <section className="surface table-surface meal-results">
       <div className="meal-toolbar">
@@ -308,33 +422,31 @@ export function MealBenefitModule() {
           />
         </div>
         <div className="meal-export-actions">
-          {tab === "period" && <button className="button secondary meal-detail-action" disabled={!run || !detailPending || loading || syncing || !!quarkProgress} onClick={() => void consultDetails(filtered)}><RefreshCw size={16} /> Consultar benefício e afastamento</button>}
+          {tab === "period" && <button className="button secondary meal-detail-action" title="Consultar somente os detalhes pendentes nos filtros atuais" disabled={!run || !detailPending || loading || syncing || !!quarkProgress} onClick={() => void consultDetails(filtered)}><RefreshCw size={16} /> Consultar benefício e afastamento</button>}
           {hasFilters&&<button className="button secondary" onClick={()=>{setQuery("");setCompany([]);setCity([]);setStatus(["ATIVO"]);setRoles([]);setQuarkBenefits([]);setQuarkAbsences([]);resetPage();}}>Limpar filtros</button>}
           <button className="button secondary" disabled={!run || !filtered.length || exporting || loading || !!quarkProgress} onClick={() => void exportReport("pdf")}><FileDown size={16} /> Exportar PDF</button>
           <button className="button secondary" disabled={!run || !filtered.length || exporting || loading || !!quarkProgress} onClick={() => void exportReport("xlsx")}><FileSpreadsheet size={16} /> Exportar Excel (.xlsx)</button>
         </div>
-        {tab === "period" && !run && !loading && <p className="meal-help" role="status">Use Atualizar pelo QuarkRH para salvar a primeira apuração do período e habilitar a consulta de benefício e afastamento.</p>}
-        {tab === "period" && run && (filtered.length > 0 || quarkProgress || quarkMessage) && <div className="meal-quark-progress">
+        {tab === "period" && !run && !loading && <p className="meal-help" role="status">Use Atualizar pelo QuarkRH para salvar a primeira apuração do período e consultar os benefícios e afastamentos.</p>}
+        {tab === "period" && run && (filtered.length > 0 || quarkProgress) && <div className="meal-quark-progress">
           <p className="meal-help" role="status">
-            {quarkProgress
-              ? `Consultando benefício e afastamento · ${quarkProgress.processed} de ${quarkProgress.total} processados na seleção inicial.`
-              : filtered.length > 0 && <>
+            {filtered.length > 0 && <>
                 {detailChecked} de {filtered.length} com benefício e afastamento consultados nos filtros atuais.
                 {detailPending > 0 && ` ${detailPending} a consultar.`}
                 {detailWithoutLink > 0 && ` ${detailWithoutLink} sem vínculo com o QuarkRH.`}
-              </>}
-            {quarkMessage && ` ${quarkMessage}`}
+            </>}
+            {quarkProgress && ` Consulta em andamento · ${quarkProgress.processed} de ${quarkProgress.total} processados.`}
           </p>
-          {quarkProgress && <button className="button secondary" onClick={() => { if (quarkRequest.current) quarkRequest.current.stopped = true; }}>Pausar consulta de detalhes</button>}
         </div>}
       </div>
       <p className="meal-help meal-table-note">{filtered.length} funcionário(s). As exportações incluem todos os registros filtrados, não apenas a página atual. Ver detalhes abre a faixa, o cálculo e as ocorrências de cada funcionário.</p>
       <div className="table-scroll meal-list-scroll"><table className="data-table meal-table">
         <colgroup>{[17, 14, 9, 13, 10, 9, 8, 11, 9].map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}</colgroup>
-        <thead><tr><th>Funcionário / CPF</th><th>Setor / Cargo</th><th>Benefício no QuarkRH</th><th>Tipo de afastamento</th><th>Ocorrências</th><th>Dias</th><th>Valor diário</th><th>Valor a receber</th><th>Situação</th></tr></thead>
+        <thead><tr><th>Funcionário / CPF</th><th>Setor / Cargo</th><th>Benefício no QuarkRH</th><th>Tipo de afastamento</th><th>Ocorrências</th><th>Dias</th><th>Valor diário</th><th>{previewWindow ? "Valor estimado" : "Valor a receber"}</th><th>Situação</th></tr></thead>
         <tbody>
         {visible.map(row => {
           const daily = mealDailyRate(row, tab === "period", rates, period?.benefitMonth);
+          const payment = mealPaymentDisplay(row, previewRun);
           const quark = mealQuarkLabels(row);
           const plannedDaysSource = mealPlannedDaysSourceLabel(row);
           return <tr key={row.employee_id} className={row.issues.length ? "row-warning" : undefined}>
@@ -344,13 +456,13 @@ export function MealBenefitModule() {
             <td data-field="quark-absence" data-label="Tipo de afastamento">{quark.absence}</td>
             <td data-field="events" data-label="Ocorrências"><dl className="meal-row-facts"><div><dt>Faltas</dt><dd data-metric="absence">{countLabel(row.absence_days)}</dd></div><div><dt>Atestados</dt><dd data-metric="medical">{countLabel(row.medical_days)}</dd></div><div><dt>Descontar</dt><dd data-metric="deduction">{row.deduction_days ?? "Pendente"}</dd></div></dl></td>
             <td data-field="days" data-label="Dias">
-              <dl className="meal-row-facts"><div><dt>Previstos</dt><dd data-metric="planned">{mealPlannedDaysLabel(row)}</dd></div><div><dt>A pagar</dt><dd data-metric="payable">{row.payable_days ?? "Pendente"}</dd></div></dl>
+              <dl className="meal-row-facts"><div><dt>Previstos</dt><dd data-metric="planned">{mealPlannedDaysLabel(row)}</dd></div><div><dt>A pagar</dt><dd data-metric="payable" className={payment.estimated ? "meal-preview-value" : undefined}>{payment.payableDays ?? "Pendente"}</dd></div></dl>
               {plannedDaysSource && <small>{plannedDaysSource}</small>}
               {tab === "period" && workdayOverrides !== null && canEditMealDays(row) && <button type="button" className="button secondary meal-edit-days"
                 aria-label={`Editar dias de ${row.employee_name}`} disabled={loading || periodLocked} onClick={() => setEditingDays(row)}>Editar dias</button>}
             </td>
             <td data-field="daily" data-label="Valor diário"><strong className="meal-money">{daily.value === null ? (tab === "history" && row.calculation_version == null ? "Não registrado" : "A definir") : currency(daily.value)}</strong>{daily.preview && <small className="meal-rate-preview">Regra atual</small>}</td>
-            <td data-field="amount" data-label="Valor a receber"><strong className={row.amount_due === null ? "meal-pending-value" : "meal-calculated-value"}>{row.amount_due === null ? "Pendente" : currency(row.amount_due)}</strong><small>{row.rate_group === "APRENDIZ" ? "Aprendiz" : row.amount_due === null ? pendingReason(row) : "Calculado"}</small></td>
+            <td data-field="amount" data-label={previewWindow ? "Valor estimado" : "Valor a receber"}><strong className={payment.estimated ? "meal-preview-value" : payment.amount === null ? "meal-pending-value" : "meal-calculated-value"}>{payment.amount === null ? "Pendente" : currency(payment.amount)}</strong><small>{row.rate_group === "APRENDIZ" ? "Aprendiz" : payment.estimated && previewRun ? `Prévia até ${dateLabel(previewRun.queried_through)}` : payment.amount === null ? pendingReason(row) : "Calculado"}</small></td>
             <td data-field="details" data-label="Situação" className="meal-row-actions"><StatusBadge status={row.employment_status === "ATIVO" ? "ATIVO" : "DESLIGADO"} /><button className="button secondary" disabled={!run} onClick={() => { setEvents([]); setEventError(""); setDetail(row); }}>Ver detalhes</button>{row.issues.length > 0 && <small>Consulta incompleta</small>}</td>
           </tr>;
         })}
@@ -360,7 +472,7 @@ export function MealBenefitModule() {
     </section>
     {editingDays && period && <MealWorkdayEditor row={editingDays} month={period.benefitMonth} savedDays={workdayOverrides?.get(editingDays.employee_id)}
       onSave={days => saveWorkdays(editingDays.employee_id, days)} onClose={() => setEditingDays(null)} />}
-    {detail && run && detailQuarkRow && detailQuark && <div className="modal-backdrop">
+    {detail && run && detailQuarkRow && detailQuark && detailPayment && <div className="modal-backdrop">
       <section className="modal meal-events-modal" role="dialog" aria-modal="true" aria-labelledby="meal-events-title">
         <div className="section-header">
           <div><h3 id="meal-events-title">Detalhes de {detail.employee_name}</h3><p>{dateLabel(run.period_start)} a {dateLabel(run.period_end)}</p></div>
@@ -376,7 +488,8 @@ export function MealBenefitModule() {
           </dd></div>
           <div><dt>Tipo de afastamento</dt><dd>{detailQuark.absence}</dd></div>
           <div><dt>Valor diário</dt><dd>{detailDaily?.value == null ? "Não registrado / a definir" : currency(detailDaily.value)}{detailDaily?.preview && " · Regra atual, ainda não salva nesta consulta"}</dd></div>
-          <div><dt>Dias previstos / a pagar</dt><dd>{mealPlannedDaysLabel(detail)} / {detail.payable_days ?? "Pendente"}</dd></div>
+          <div><dt>{detailPayment.estimated ? "Dias previstos / estimados a pagar" : "Dias previstos / a pagar"}</dt><dd>{mealPlannedDaysLabel(detail)} / {detailPayment.payableDays ?? "Pendente"}</dd></div>
+          <div><dt>{detailPayment.estimated ? "Valor estimado" : "Valor a receber"}</dt><dd className={detailPayment.estimated ? "meal-preview-value" : undefined}>{detailPayment.amount === null ? "Pendente" : currency(detailPayment.amount)}{detailPayment.estimated && <small className="meal-quark-date">Prévia até {dateLabel(run.queried_through)}</small>}</dd></div>
         </dl>
         {tab === "period" && mealQuarkDetailsPending(detailQuarkRow) && <div className="meal-person-quark-action">
           <button className="button secondary" disabled={syncing || !!quarkProgress} onClick={() => void consultDetails([detailQuarkRow])}>

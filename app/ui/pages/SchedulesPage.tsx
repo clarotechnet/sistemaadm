@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { currentMonth, MonthPicker } from "../components/MonthPicker";
-import { CalendarDays, Download, Link2, List, RefreshCw } from "lucide-react";
+import { CalendarDays, Download, Link2, List, RefreshCw, X } from "lucide-react";
 import { isScheduleMonth, type RhScheduleSnapshot } from "../../../supabase/functions/_shared/rh-schedules";
 import { buildScheduleReport, scheduleMonthDates, scheduleScopeLabel, type ScheduleReportRow } from "../../../src/modules/schedules/report";
 import { downloadRhScheduleReport } from "../../../src/services/rh-schedule-export";
@@ -60,6 +60,14 @@ export function SchedulesPage() {
   const visibleRows = useMemo(() => report.filter(row => (!city || row.city === city) && (!sector || row.sector === sector)
     && (!search || searchText(`${row.name} ${row.login}`).includes(search))), [report, city, sector, search]);
   const dayIndex = day ? Number(day.slice(-2)) - 1 : -1;
+  const hasFilters = Boolean(query || city || sector || day);
+
+  function clearFilters() {
+    setQuery("");
+    setCity("");
+    setSector("");
+    setDay("");
+  }
 
   function openCalendar(index: number, rows: readonly ScheduleReportRow[] = visibleRows) {
     setCalendar({ rows, initialIndex: index, month });
@@ -170,14 +178,18 @@ export function SchedulesPage() {
         </label>}
       </div>
       <div className="rh-schedule-view-bar">
-        <p className="rh-schedule-summary">
+        <p className="rh-schedule-summary" aria-live="polite">
           {visibleRows.length} {visibleRows.length === 1 ? "registro" : "registros"} na escala.
           {!showMap && " O Excel inclui o mês inteiro para os colaboradores dos filtros."}
         </p>
-        {(query||city||sector||day&&!showMap)&&<button className="button secondary" onClick={()=>{setQuery("");setCity("");setSector("");setDay("");}}>Limpar filtros</button>}
-        <div className="rh-schedule-view-switch" role="group" aria-label="Formato da escala">
-          <button type="button" aria-pressed={!showMap} onClick={() => setShowMap(false)}><List size={15} aria-hidden="true" />Resumo</button>
-          <button type="button" aria-pressed={showMap} onClick={() => setShowMap(true)}><CalendarDays size={15} aria-hidden="true" />Mapa da escala</button>
+        <div className="rh-schedule-view-actions">
+          <button type="button" className="button secondary rh-schedule-clear" disabled={!hasFilters} onClick={clearFilters}>
+            <X size={15} aria-hidden="true" /> Limpar filtros
+          </button>
+          <div className="rh-schedule-view-switch" role="group" aria-label="Formato da escala">
+            <button type="button" aria-pressed={!showMap} onClick={() => setShowMap(false)}><List size={15} aria-hidden="true" />Resumo</button>
+            <button type="button" aria-pressed={showMap} onClick={() => setShowMap(true)}><CalendarDays size={15} aria-hidden="true" />Mapa da escala</button>
+          </div>
         </div>
       </div>
       {visibleRows.length > 0 && showMap && <ScheduleMap rows={visibleRows} month={month} onOpenPerson={openCalendar} />}

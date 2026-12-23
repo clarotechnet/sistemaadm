@@ -6,10 +6,40 @@
 .meal-period-fields input{width:100%;min-width:0;min-height:42px}
 .meal-period-fields .meal-benefit-month{flex-basis:288px}
 .meal-benefit-month>label{color:var(--muted);font-size:11px;font-weight:700}
+.meal-update-progress{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:14px;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--bg)}
+.meal-update-progress-body{display:grid;flex:1 1 240px;gap:6px;min-width:0;overflow-wrap:anywhere}
+.meal-update-progress-body strong{font-size:12px;line-height:1.5}
+.meal-update-progress-body span{font-size:11px;color:var(--muted)}
+.meal-update-progress progress{display:block;width:100%;max-width:100%;height:7px;accent-color:var(--primary)}
+.meal-update-progress>.button{min-height:36px;margin-left:auto;white-space:normal}
 .meal-pending{display:flex;align-items:flex-start;gap:12px;padding:16px;border:1px solid #d69b3d70;background:#b87b0810;border-radius:10px}
 .meal-pending>svg{flex-shrink:0;color:#c58a24}
 .meal-pending strong{font-size:13px}
 .meal-pending p{font-size:12px;line-height:1.7;margin:6px 0 0;color:var(--muted)}
+.meal-preview-notice{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px;border:1px solid color-mix(in srgb,var(--warning) 55%,var(--border));border-radius:10px;background:color-mix(in srgb,var(--warning) 8%,var(--card))}
+.meal-preview-notice>svg,.meal-preview-countdown>svg{flex:none;color:var(--warning)}
+.meal-preview-notice>div{flex:1 1 240px;min-width:0}
+.meal-preview-notice strong,.meal-preview-countdown strong{font-size:13px;line-height:1.5}
+.meal-preview-notice p{margin:5px 0 0;color:var(--muted);font-size:12px;line-height:1.6}
+.meal-preview-notice>.button{min-height:36px;margin-left:auto}
+html:has(.meal-preview-dialog[open]){overflow:hidden}
+.meal-preview-dialog{width:min(520px,calc(100% - 24px));max-width:none;max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);margin:auto;padding:0;overflow:auto;overscroll-behavior:contain;border:1px solid var(--border);border-radius:12px;background:var(--card);color:var(--text);box-shadow:0 20px 64px #0006}
+.meal-preview-dialog::backdrop{background:#090c12a8}
+.meal-preview-dialog>.section-header{padding:16px 18px;gap:12px;flex-wrap:nowrap;border-color:var(--border);background:var(--card)}
+.meal-preview-dialog>.section-header h3{font-size:16px}
+.meal-preview-dialog>.section-header p{font-size:12px;color:var(--muted)}
+.meal-preview-dialog>.section-header .icon-plain{flex:none;width:34px;height:34px;border:1px solid var(--border);border-radius:7px}
+.meal-preview-dialog-body{display:grid;gap:14px;padding:18px;min-width:0}
+.meal-preview-countdown{display:flex;align-items:center;gap:10px;padding:12px;border:1px solid color-mix(in srgb,var(--warning) 45%,var(--border));border-radius:8px;background:color-mix(in srgb,var(--warning) 8%,var(--card))}
+.meal-preview-facts{display:grid;gap:0;margin:0;padding:0 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg)}
+.meal-preview-facts>div{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px 12px;padding:11px 0;border-bottom:1px solid var(--border)}
+.meal-preview-facts>div:last-child{border-bottom:0}
+.meal-preview-facts dt{color:var(--muted);font-size:12px}
+.meal-preview-facts dd{margin:0;font-size:12px;font-weight:700}
+.meal-preview-dialog-body p{margin:0;color:var(--muted);font-size:12px;line-height:1.65}
+.meal-preview-dialog-body .form-actions{flex-wrap:wrap;margin:0}
+.meal-preview-value{color:color-mix(in srgb,var(--warning) 72%,var(--text));font-variant-numeric:tabular-nums;font-weight:700;white-space:nowrap}
+@media(max-width:480px){.meal-preview-notice{align-items:flex-start}.meal-preview-notice>div{flex-basis:calc(100% - 34px)}.meal-preview-notice>.button{margin-left:32px}.meal-preview-dialog-body{padding:14px}.meal-preview-dialog-body .form-actions>.button{flex:1 1 100%}}
 .meal-rate-rules{padding:16px;min-width:0;container:meal-rules / inline-size}
 .meal-rate-rules summary{cursor:pointer;font-size:13px;font-weight:700;line-height:1.6}
 .meal-rate-rules[open] summary{margin-bottom:14px}
@@ -75,7 +105,6 @@
 .meal-export-actions .meal-detail-action{margin-right:auto;white-space:normal;text-align:left}
 .meal-quark-progress{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
 .meal-quark-progress p{margin:0}
-.meal-quark-progress .button{min-height:32px;font-size:11px}
 .meal-person-quark-action{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
 .meal-quark-date{display:block;color:var(--muted)}
 .meal-registered-absences{display:grid;gap:8px;padding:0;list-style:none}

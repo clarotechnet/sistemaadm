@@ -107,6 +107,7 @@ export function mealEmployeeCity(employee: Pick<MealEmployee, "mapped_city" | "e
 }
 
 const missingPlannedDays = "Dias previstos de trabalho no mês do benefício ainda não definidos.";
+export const MEAL_OPEN_PERIOD_NOTE = "Período de ocorrências ainda aberto. O valor final aguarda o fechamento.";
 export function canEditMealDays(row: Pick<MealRow, "rate_group">) {
   return !["APRENDIZ", "RECIFE_ESTOQUE_RH"].includes(row.rate_group);
 }
@@ -257,7 +258,7 @@ export function buildMealRows(employees: MealEmployee[], events: MealEvent[], co
     if (rate.dailyCents === null) notes.push("Valor deste grupo ainda não definido pelo RH.");
     if (rate.fixedDays === null) notes.push(missingPlannedDays);
     if (employee.status !== "ATIVO") notes.push("Funcionário desligado: elegibilidade do benefício a confirmar pelo RH.");
-    if (bounds.end < (options.periodEnd ?? bounds.end)) notes.push("Período de ocorrências ainda aberto. O valor final aguarda o fechamento.");
+    if (bounds.end < (options.periodEnd ?? bounds.end)) notes.push(MEAL_OPEN_PERIOD_NOTE);
     if (deduction === null) notes.push(overlap ? "Conferir sobreposição de falta e atestado antes de calcular." : "Cálculo aguarda a consulta completa de faltas e atestados.");
     const payable = !notes.length && rate.fixedDays !== null && deduction !== null ? Math.max(0, rate.fixedDays - deduction) : null;
     return applyMealApprenticeRule({
