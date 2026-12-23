@@ -23,7 +23,9 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
   let detailsRateLimited = false;
   const person = employees[2];
   const scheduled = employees[1];
+  const commercial = Object.assign(employees[3], { department: "COMERCIAL PAP", job_title: "CONSULTOR DE VENDAS(A)", external_unit_name: "RDT TELECOM LTDA - JOAO PESSOA" });
   const assignments = Object.fromEntries(Array.from({length: 30}, (_, index) => [`2026-11-${String(index + 1).padStart(2, "0")}`, index < 19 ? "M. 1" : index < 23 ? "M. 2" : "F"]));
+  const commercialAssignments = Object.fromEntries(Array.from({length: 30}, (_, index) => [`2026-11-${String(index + 1).padStart(2, "0")}`, index < 20 ? "M. 1" : "F"]));
   let savedOverride;
   const savedDetails = new Map();
   const calls = [];
@@ -43,7 +45,8 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
       if (url.pathname.endsWith("/get_benefit_meal_rates")) return Response.json(rates);
       if (url.pathname.endsWith("/rh_schedule_snapshots")) {
         assert.equal(url.searchParams.get("schedule_month"), "eq.2026-11-01");
-        return Response.json([{ revision: 2, schedules: [{ city: "natal", sector: "desconexao", people: [{ name: scheduled.full_name, assignments }] }] }]);
+        return Response.json([{ revision: 2, schedules: [{ city: "fortaleza", sector: "desconexao", people: [{ name: scheduled.full_name, assignments }] },
+          { city: "fortaleza", sector: "comercial-rdt", people: [{ name: commercial.full_name, assignments: commercialAssignments }] }] }]);
       }
       if (url.pathname.endsWith("/rh_schedule_employee_links")) return Response.json([]);
       if (url.pathname.endsWith("/save_benefit_meal_workday")) {
@@ -116,7 +119,9 @@ test("Edge verifies active RH, validates dates, paginates the whole registry and
     assert.equal((await request({ start: "2026-02-30", end: "2026-10-25" })).status, 400);
     assert.equal((await request({ start: "2099-01-01", end: "2099-01-25" })).status, 400);
     const response = await request(); assert.equal(response.status, 200); assert.equal((await response.json()).runId, run);
-    assert.deepEqual(saved.p_schedule_days, [{ employee_id: scheduled.id, days: 19 }]);
+    assert.deepEqual(saved.p_schedule_days, [{ employee_id: scheduled.id, days: 19 }, { employee_id: commercial.id, days: 20 }]);
+    assert.equal(saved.p_rows.find(row => row.employee_id === commercial.id).city, "JOÃO PESSOA");
+    assert.equal(saved.p_rows.find(row => row.employee_id === commercial.id).daily_value, 20);
     assert.equal(saved.p_schedule_revision, 2);
     assert.equal(saved.p_actor, actor); assert.equal(saved.p_rows.length, 1005); assert.equal(saved.p_rows[0].absence_days, 0); assert.equal(saved.p_rows[0].medical_days, 0); assert.equal(saved.p_rows[0].amount_due, null);
     assert.equal(saved.p_rows[0].calculation_version,2); assert.ok(saved.p_rows[0].rate_version_id); assert.deepEqual(insertedRun.rate_version_ids,rates.map(item=>item.id));

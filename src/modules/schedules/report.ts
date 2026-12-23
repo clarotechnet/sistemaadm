@@ -1,5 +1,6 @@
 import type { RhSchedule } from "../../../supabase/functions/_shared/rh-schedules";
 import { classifyScheduleDay, hasScheduleM2Rule, scheduleMonthDates } from "../../../supabase/functions/_shared/schedule-calendar";
+import { matchScheduleEmployees, scheduleRegistryCity, type ScheduleRegistry } from "../../../supabase/functions/_shared/meal-schedule-days";
 
 export { scheduleMonthDates } from "../../../supabase/functions/_shared/schedule-calendar";
 
@@ -66,44 +67,51 @@ export function scheduleScopeLabel(value: string) {
   return scopeLabels[value] ?? value.split("-").map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
 }
 
-export function buildScheduleReport(schedules: readonly RhSchedule[], month: string) {
+export function buildScheduleReport(schedules: readonly RhSchedule[], month: string, registry?: ScheduleRegistry | null) {
   const dates = scheduleMonthDates(month);
   const year = Number(month.slice(0, 4));
-  return schedules.flatMap(schedule => {
-    const holidays = holidaysForSchedule(year, normalize(schedule.city));
+  const calendars = new Map<string, { date: string; specialDate: string }[]>();
+  const matches = matchScheduleEmployees(registry?.employees ?? [], schedules, registry?.links ?? []);
+  return matches.map(({ schedule, person, employee }) => {
+    const registryCity = scheduleRegistryCity(employee);
+    const city = registryCity ?? schedule.city;
     const hasM2Rule = hasScheduleM2Rule(schedule.sector);
-    const calendar = dates.map(date => ({
-      date,
-      specialDate: holidays.get(date) ?? (new Date(`${date}T00:00:00Z`).getUTCDay() === 0 ? "Domingo" : ""),
-    }));
-    return schedule.people.map(person => {
-      let workedDays = 0, activityDays = 0, m2Days = 0, daysOff = 0, leaveDays = 0;
-      let absences = 0, certificates = 0, unassigned = 0, onCall = 0, weekdayRest = 0;
-      const days = calendar.map(({ date, specialDate }) => {
-        const code = person.assignments[date] ?? "";
-        const { kind, excludedM2, worked } = classifyScheduleDay(code, hasM2Rule);
-        const onCallDay = kind === "work" && Boolean(specialDate);
-        if (worked) workedDays++;
-        if (excludedM2) m2Days++;
-        if (kind === "work") activityDays++;
-        if (onCallDay) onCall++;
-        if (kind === "off") {
-          daysOff++;
-          if (!specialDate) weekdayRest++;
-        }
-        if (kind === "vacation" || kind === "leave") leaveDays++;
-        if (kind === "absence") absences++;
-        if (kind === "certificate") certificates++;
-        if (kind === "empty") unassigned++;
-        return { date, code, kind, classification: kindLabels[kind], worked, specialDate, excludedM2, onCall: onCallDay };
-      });
-      return {
-        name: person.name, login: person.login, jobTitle: person.jobTitle, city: schedule.city, sector: schedule.sector,
-        fixedRest: person.fixedRest, workCycle: schedule.workCycle,
-        workedDays, activityDays, m2Days, daysOff, leaveDays, absences, certificates, unassigned, onCall, weekdayRest, days,
-      };
-    }).sort((a, b) => a.name.localeCompare(b.name, "pt-BR") || a.login.localeCompare(b.login));
-  });
+    let calendar = calendars.get(city);
+    if (!calendar) {
+      const holidays = holidaysForSchedule(year, normalize(city));
+      calendar = dates.map(date => ({
+        date,
+        specialDate: holidays.get(date) ?? (new Date(`${date}T00:00:00Z`).getUTCDay() === 0 ? "Domingo" : ""),
+      }));
+      calendars.set(city, calendar);
+    }
+    let workedDays = 0, activityDays = 0, m2Days = 0, daysOff = 0, leaveDays = 0;
+    let absences = 0, certificates = 0, unassigned = 0, onCall = 0, weekdayRest = 0;
+    const days = calendar.map(({ date, specialDate }) => {
+      const code = person.assignments[date] ?? "";
+      const { kind, excludedM2, worked } = classifyScheduleDay(code, hasM2Rule);
+      const onCallDay = kind === "work" && Boolean(specialDate);
+      if (worked) workedDays++;
+      if (excludedM2) m2Days++;
+      if (kind === "work") activityDays++;
+      if (onCallDay) onCall++;
+      if (kind === "off") {
+        daysOff++;
+        if (!specialDate) weekdayRest++;
+      }
+      if (kind === "vacation" || kind === "leave") leaveDays++;
+      if (kind === "absence") absences++;
+      if (kind === "certificate") certificates++;
+      if (kind === "empty") unassigned++;
+      return { date, code, kind, classification: kindLabels[kind], worked, specialDate, excludedM2, onCall: onCallDay };
+    });
+    return {
+      name: person.name, login: person.login, jobTitle: person.jobTitle, city, registryCity, sourceCity: schedule.city, sector: schedule.sector,
+      fixedRest: person.fixedRest, workCycle: schedule.workCycle,
+      workedDays, activityDays, m2Days, daysOff, leaveDays, absences, certificates, unassigned, onCall, weekdayRest, days,
+    };
+  }).sort((a, b) => scheduleScopeLabel(a.city).localeCompare(scheduleScopeLabel(b.city), "pt-BR") ||
+    scheduleScopeLabel(a.sector).localeCompare(scheduleScopeLabel(b.sector), "pt-BR") || a.name.localeCompare(b.name, "pt-BR") || a.login.localeCompare(b.login));
 }
 
 export type ScheduleReportRow = ReturnType<typeof buildScheduleReport>[number];

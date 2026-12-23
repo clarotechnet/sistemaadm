@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as XLSX from "xlsx";
-import { buildScheduleReport } from "../src/modules/schedules/report";
+import { buildScheduleReport, scheduleMonthDates } from "../src/modules/schedules/report";
 import { buildRhScheduleWorkbook } from "../src/services/rh-schedule-export";
 import { readOfficialSchedules } from "../supabase/functions/_shared/rh-schedules";
+import { mealDaysFromSchedules } from "../supabase/functions/_shared/meal-schedule-days";
 
 const month = "2026-12";
 const source = {
@@ -96,4 +97,34 @@ test("fixed schedule in Excel uses the source tabs for the cycle and the saved w
   const workbook = XLSX.read(await buildRhScheduleWorkbook(rows, month), { type: "array" });
   assert.equal(workbook.Sheets["Resumo por colaborador"].R5.v, "5×2");
   assert.equal(workbook.Sheets["Resumo por colaborador"].R6.v, "5×2 · SÁBADO");
+});
+
+test("schedule and meal reports use the city of each uniquely identified RH employee across all fronts", async () => {
+  const competence = "2027-01";
+  const dates = scheduleMonthDates(competence);
+  const assignments = Object.fromEntries(dates.map((date, index) => [date, index < 20 ? "M. 1" : "Folga"]));
+  const person = (name: string, login = "") => ({ name, login, jobTitle:"Vendedor", fixedRest:"", assignments });
+  const sameName = { id:"sales-1", full_name:"Vendedor Teste", cpf:"52998224725", external_unit_name:"RDT TELECOM LTDA - JOAO PESSOA", mapped_city:"João Pessoa" };
+  const confirmed = { id:"tech-1", full_name:"Pessoa do RH", cpf:"12345678901", external_unit_name:"Empresa - Recife", mapped_city:"Recife" };
+  const schedules = [{ city:"fortaleza", sector:"comercial-rdt", dates, people:[person("VENDEDOR TESTE")] },
+    { city:"natal", sector:"instalacao", dates, people:[person("Nome abreviado", "Z123"), person("Vaga ainda não cadastrada")] }];
+  const registry = { employees:[sameName, confirmed], links:[{schedule_login:"Z123",employee_id:confirmed.id}] };
+  const original = structuredClone(schedules);
+  const report = buildScheduleReport(schedules, competence, registry);
+  const sales = report.find(row=>row.name==="VENDEDOR TESTE")!;
+  assert.equal(sales.city,"joao-pessoa"); assert.equal(sales.sourceCity,"fortaleza"); assert.equal(sales.workedDays,20);
+  const linked = report.find(row=>row.login==="Z123")!;
+  assert.equal(linked.city,"recife"); assert.equal(linked.workedDays,20);
+  const unmatched = report.find(row=>row.name==="Vaga ainda não cadastrada")!;
+  assert.equal(unmatched.city,"natal"); assert.equal(unmatched.registryCity,null);
+  assert.deepEqual(schedules,original);
+  const days = mealDaysFromSchedules(registry.employees,schedules,competence,registry.links);
+  assert.deepEqual(days,[{employee_id:sameName.id,days:20},{employee_id:confirmed.id,days:20}]);
+  const workbook=XLSX.read(await buildRhScheduleWorkbook(report,competence),{type:"array"});
+  const summary=XLSX.utils.sheet_to_json<string[]>(workbook.Sheets["Resumo por colaborador"],{header:1});
+  const daily=XLSX.utils.sheet_to_json<string[]>(workbook.Sheets["Detalhamento diário"],{header:1});
+  assert.equal(summary.find(row=>row[0]===sales.name)?.[2],"João Pessoa");
+  const salesDays=daily.filter(row=>row[1]===sales.name);
+  assert.equal(salesDays.length,31);
+  assert.ok(salesDays.every(row=>row[8]==="João Pessoa"));
 });

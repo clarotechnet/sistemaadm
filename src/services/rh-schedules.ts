@@ -1,14 +1,28 @@
 import { createSupabaseBrowserClient } from "../lib/supabase/client";
 import { isScheduleMonth, type RhScheduleSnapshot, type RhScheduleSyncStatus } from "../../supabase/functions/_shared/rh-schedules";
-import type { ScheduleEmployeeLink } from "../../supabase/functions/_shared/meal-schedule-days";
+import type { ScheduleEmployeeLink, ScheduleRegistry, ScheduleRegistryEmployee } from "../../supabase/functions/_shared/meal-schedule-days";
+import type { Employee } from "../types";
+import { listEmployees } from "./employee-documents";
 
-export async function listScheduleEmployeeLinks(): Promise<ScheduleEmployeeLink[]> {
+export function scheduleRegistryEmployees(employees: readonly Employee[]): ScheduleRegistryEmployee[] {
+  return employees.map(employee => ({ id: employee.id, full_name: employee.name, cpf: employee.cpf, external_unit_name: employee.externalUnitName, mapped_city: employee.city }));
+}
+
+export async function loadScheduleRegistry(): Promise<ScheduleRegistry> {
+  const [employees, links] = await Promise.all([listEmployees(), listScheduleEmployeeLinks(true)]);
+  return { employees: scheduleRegistryEmployees(employees), links };
+}
+
+export async function listScheduleEmployeeLinks(allowMissing = false): Promise<ScheduleEmployeeLink[]> {
   const client = createSupabaseBrowserClient();
   const result: ScheduleEmployeeLink[] = [];
   for (let offset = 0; ; offset += 500) {
     const { data, error } = await client.from("rh_schedule_employee_links")
       .select("schedule_login,employee_id").order("schedule_login").range(offset, offset+499);
-    if (error?.code === "PGRST205" || error?.code === "42P01") throw new Error("Os vínculos de Escalas aguardam a atualização do banco do RH.");
+    if (error?.code === "PGRST205" || error?.code === "42P01") {
+      if (allowMissing) return [];
+      throw new Error("Os vínculos de Escalas aguardam a atualização do banco do RH.");
+    }
     if (error) throw new Error(error.message);
     result.push(...(data??[]));
     if (!data || data.length < 500) return result;

@@ -23,6 +23,11 @@ test("planned days use the full benefit month and the same M.2 rule as Escalas",
   const schedule = { city: "natal", sector: "desconexao", dates, people: [scheduledPerson] };
   const alternate = { ...employee, id: "recife", mapped_city: "Recife" };
   assert.deepEqual(mealDaysFromSchedules([employee, alternate], [schedule], month), [{ employee_id: employee.id, days: 19 }]);
+  const commercial = { ...schedule, city: "fortaleza", sector: "comercial-rdt", people: [{ ...scheduledPerson, login: "", assignments: Object.fromEntries(dates.map((day, index) => [day, index < 20 ? "M. 1" : "F"])) }] };
+  const joaoPessoa = { ...employee, mapped_city: "João Pessoa" };
+  assert.deepEqual(mealDaysFromSchedules([joaoPessoa], [commercial], month), [{ employee_id: employee.id, days: 20 }]);
+  assert.deepEqual(mealDaysFromSchedules([joaoPessoa, alternate], [commercial], month), [], "Homônimos de outras cidades precisam de um vínculo confiável.");
+  assert.deepEqual(mealDaysFromSchedules([joaoPessoa], [commercial, { ...commercial, city: "recife" }], month), [], "Duas escalas com o mesmo nome em outras cidades ficam para conferência.");
   assert.deepEqual(mealDaysFromSchedules([employee, { ...employee, id: "homonym" }], [schedule], month), []);
   assert.deepEqual(mealDaysFromSchedules([employee], [schedule, { ...schedule, sector: "instalacao" }], month), []);
   assert.deepEqual(mealDaysFromSchedules([employee], [{ ...schedule, people: [{ ...scheduledPerson, assignments: { ...assignments, [dates[0]]: "" } }] }], month), []);

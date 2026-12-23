@@ -4,14 +4,14 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Link2, Search, X } from "lucide-react";
 import type { Employee } from "../../../src/types";
 import { listEmployees } from "../../../src/services/employee-documents";
-import { listScheduleEmployeeLinks, saveScheduleEmployeeLink } from "../../../src/services/rh-schedules";
-import { scheduleLoginKey, type ScheduleEmployeeLink } from "../../../supabase/functions/_shared/meal-schedule-days";
+import { listScheduleEmployeeLinks, saveScheduleEmployeeLink, scheduleRegistryEmployees } from "../../../src/services/rh-schedules";
+import { matchScheduleEmployees, scheduleLoginKey, type ScheduleEmployeeLink, type ScheduleRegistry, type ScheduleRegistryEmployee } from "../../../supabase/functions/_shared/meal-schedule-days";
 import type { RhScheduleSnapshot } from "../../../supabase/functions/_shared/rh-schedules";
 import { normalizeText } from "../../../src/utils/text";
 import { formatCpf, normalizeCpf } from "../../../src/utils/cpf";
 import { useApp } from "../state/AppContext";
 
-export function ScheduleLinksDialog({snapshot,onClose}:{snapshot:RhScheduleSnapshot;onClose:()=>void}) {
+export function ScheduleLinksDialog({snapshot,onClose,onRegistryChanged}:{snapshot:RhScheduleSnapshot;onClose:()=>void;onRegistryChanged?:(registry:ScheduleRegistry)=>void}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const candidate=useRef<HTMLElement>(null);
   const employeeSearch=useRef<HTMLInputElement>(null);
@@ -43,26 +43,27 @@ export function ScheduleLinksDialog({snapshot,onClose}:{snapshot:RhScheduleSnaps
   useEffect(()=>{
     let active=true;
     void Promise.all([listEmployees(),listScheduleEmployeeLinks()]).then(([people,existing])=>{
-      if(active){setEmployees(people);setLinks(existing);setError("");}
+      if(active){setEmployees(people);setLinks(existing);setError("");onRegistryChanged?.({employees:scheduleRegistryEmployees(people),links:existing});}
     },caught=>{if(active)setError(caught instanceof Error?caught.message:"Não foi possível carregar os vínculos.");});
     return()=>{active=false;};
-  },[attempt]);
+  },[attempt,onRegistryChanged]);
 
+  const registry=useMemo(()=>scheduleRegistryEmployees(employees),[employees]);
   const roster=useMemo(()=>{
-    const byLogin=new Map<string,{login:string;names:string[];place:string;count:number}>();
+    const byLogin=new Map<string,{login:string;names:string[];place:string;count:number;matched:ScheduleRegistryEmployee|null}>();
     let missing=0;
-    for(const schedule of snapshot.schedules)for(const person of schedule.people){
+    for(const {schedule,person,employee} of matchScheduleEmployees(registry,snapshot.schedules,links??[])){
       const key=scheduleLoginKey(person.login);
-      if(!key){missing++;continue;}
+      if(!key){if(!employee)missing++;continue;}
       const current=byLogin.get(key);
-      if(current){current.count++;if(!current.names.includes(person.name))current.names.push(person.name);}
-      else byLogin.set(key,{login:key,names:[person.name],place:`${schedule.city} · ${schedule.sector}`,count:1});
+      if(current){current.count++;current.matched=null;if(!current.names.includes(person.name))current.names.push(person.name);}
+      else byLogin.set(key,{login:key,names:[person.name],place:`${schedule.city} · ${schedule.sector}`,count:1,matched:employee});
     }
     return {rows:[...byLogin.values()].sort((a,b)=>a.names[0].localeCompare(b.names[0],"pt-BR")),missing};
-  },[snapshot]);
+  },[snapshot,registry,links]);
   const byLogin=new Map(links?.map(link=>[link.schedule_login,link.employee_id]));
   const names=new Map(employees.map(person=>[person.id,person.name]));
-  const visible=roster.rows.filter(row=>(!pendingOnly||!byLogin.has(row.login)||row.count>1)
+  const visible=roster.rows.filter(row=>(!pendingOnly||(!byLogin.has(row.login)&&!row.matched)||row.count>1)
     &&normalizeText([row.login,row.names.join(" "),row.place].join(" ")).includes(normalizeText(query)));
   const selected=roster.rows.find(row=>row.login===login);
   const prior=byLogin.get(login)??null;
@@ -90,7 +91,9 @@ export function ScheduleLinksDialog({snapshot,onClose}:{snapshot:RhScheduleSnaps
     setError("");
     try{
       await saveScheduleEmployeeLink(snapshot,login,employee,prior);
-      setLinks(current=>[...(current??[]).filter(link=>link.schedule_login!==login),...(employee?[{schedule_login:login,employee_id:employee}]:[])]);
+      const nextLinks=[...(links??[]).filter(link=>link.schedule_login!==login),...(employee?[{schedule_login:login,employee_id:employee}]:[])];
+      setLinks(nextLinks);
+      onRegistryChanged?.({employees:registry,links:nextLinks});
       setLogin("");
       app.toast("success",employee?"Vínculo confirmado":"Vínculo removido","A próxima apuração do Vale Alimentação considera essa mudança.");
     }catch(caught){
@@ -100,7 +103,7 @@ export function ScheduleLinksDialog({snapshot,onClose}:{snapshot:RhScheduleSnaps
 
   return <dialog ref={dialog} className="rh-operations-dialog" aria-labelledby="schedule-links-title" onCancel={event=>{event.preventDefault();if(!busy)onClose();}}>
     <div className="section-header">
-      <div><h3 id="schedule-links-title">Vínculos com o cadastro do RH</h3><p>A próxima apuração usa o login confirmado para buscar os dias da escala.</p></div>
+      <div><h3 id="schedule-links-title">Vínculos com o cadastro do RH</h3><p>O cadastro localizado define a cidade e os dias da escala usados no Vale Alimentação.</p></div>
       <button type="button" className="icon-plain rh-link-close" aria-label="Fechar vínculos" disabled={busy} onClick={onClose}><X size={18}/></button>
     </div>
     <div className="rh-operations-dialog-body">
@@ -113,7 +116,7 @@ export function ScheduleLinksDialog({snapshot,onClose}:{snapshot:RhScheduleSnaps
         </div>
         {roster.missing>0&&<p className="rh-link-notice">
           <AlertTriangle size={17} aria-hidden="true"/>
-          <span><strong>{roster.missing} registro(s) sem login na escala.</strong> O vínculo por login exige o cadastro em Supervisores.</span>
+          <span><strong>{roster.missing} registro(s) sem login e sem cadastro identificado.</strong> Cadastre o login em Supervisores para confirmar os vínculos pendentes.</span>
         </p>}
         {selected&&<section ref={candidate} className="rh-link-candidate" aria-label="Confirmar vínculo">
           <h4>{selected.names.join(" / ")} · {login}</h4>
@@ -149,9 +152,9 @@ export function ScheduleLinksDialog({snapshot,onClose}:{snapshot:RhScheduleSnaps
                 <td><strong>{row.names.join(" / ")}</strong><small className="block-muted">{row.login} · {row.place}</small></td>
                 <td>
                   <span className="rh-link-mobile-label" aria-hidden="true">Cadastro do RH</span>
-                  {row.count>1?"Login repetido na competência":linked?names.get(linked)??"Vínculo salvo":"Confirmação pendente"}
+                  {row.count>1?"Login repetido na competência":linked?names.get(linked)??"Vínculo salvo":row.matched?<>{row.matched.full_name}<small className="block-muted">Localizado pelo nome</small></>:"Confirmação pendente"}
                 </td>
-                <td><button type="button" className="button secondary" disabled={busy||(row.count>1&&!linked)} onClick={()=>{changeEmployeeQuery(names.get(linked??"")??row.names[0]);setEmployeeId(linked??"");setLogin(row.login);}}>
+                <td><button type="button" className="button secondary" disabled={busy||(row.count>1&&!linked)} onClick={()=>{changeEmployeeQuery(names.get(linked??"")??row.matched?.full_name??row.names[0]);setEmployeeId(linked??row.matched?.id??"");setLogin(row.login);}}>
                   {linked?"Editar vínculo":"Vincular"}
                 </button></td>
               </tr>;

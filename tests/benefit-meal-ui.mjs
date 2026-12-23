@@ -210,7 +210,14 @@ try {
   const scheduleMonth=schedulePage.getByLabel("Competência da escala",{exact:true});
   await scheduleMonth.selectOption("2027-01");
   await schedulePage.getByPlaceholder("Nome ou login").fill("ANA TESTE");
-  await schedulePage.getByLabel("Cidade",{exact:true}).selectOption("natal");
+  await schedulePage.getByLabel("Cidade",{exact:true}).selectOption("recife");
+  assert.match(await schedulePage.locator("tbody tr").filter({hasText:"ANA TESTE"}).locator("td").nth(1).innerText(),/^Recife\b/);
+  await schedulePage.getByRole("button",{name:"Vínculos com o RH",exact:true}).click();
+  const scheduleLinks=page.getByRole("dialog",{name:"Vínculos com o cadastro do RH",exact:true});
+  await scheduleLinks.getByText("Localizado pelo nome",{exact:true}).waitFor();
+  await scheduleLinks.getByLabel("Somente pendentes").check();
+  await scheduleLinks.getByText("Nenhum login nos filtros atuais.",{exact:true}).waitFor();
+  await scheduleLinks.getByRole("button",{name:"Fechar vínculos",exact:true}).click();
   await schedulePage.getByRole("button",{name:"Mapa da escala",exact:true}).click();
   releaseDetails(); waitingDetails=undefined;
   await retryResponse;
@@ -221,7 +228,7 @@ try {
   await nav.getByRole("button",{name:"Escalas",exact:true}).click();
   assert.equal(await scheduleMonth.inputValue(),"2027-01");
   assert.equal(await schedulePage.getByPlaceholder("Nome ou login").inputValue(),"ANA TESTE");
-  assert.equal(await schedulePage.getByLabel("Cidade",{exact:true}).inputValue(),"natal");
+  assert.equal(await schedulePage.getByLabel("Cidade",{exact:true}).inputValue(),"recife");
   assert.equal(await schedulePage.locator(".rh-schedule-filters-map").count(),1);
   await nav.getByRole("button",{name:"Benefícios",exact:true}).click();
   await resumeDetails.waitFor();
