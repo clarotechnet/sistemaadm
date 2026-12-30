@@ -15,14 +15,15 @@ import { useApp } from "../state/AppContext";
 import { BenefitVehiclesTab } from "./BenefitVehiclesTab";
 import { PlanBenefitModule } from "./PlanBenefitModule";
 import { MealBenefitModule } from "./MealBenefitModule";
+import { KmBenefitModule } from "./KmBenefitModule";
 import { AggregationSyncNotice } from "../components/AggregationSyncNotice";
 import { FleetSyncNotice } from "../components/FleetSyncNotice";
 import { AggregationMaintenanceDialog, type AggregationMaintenanceDialogRequest } from "./AggregationMaintenanceDialog";
 import { AggregationClosingPanel } from "./AggregationClosingPanel";
 import "./fleet-maintenance.css";
 
-type BenefitTool="aggregation"|"meal"|"health"|"dental";
-export type BenefitsShortcut = Exclude<BenefitTool,"meal">;
+type BenefitTool="aggregation"|"meal"|"health"|"dental"|"km";
+export type BenefitsShortcut = Exclude<BenefitTool,"meal"|"km">;
 type AggregationTab="base"|"monthly"|"vehicles";
 type BaseDraft={id?:string;employeeName:string;cpf:string;company:string;city:string;bank:string;baseValue:string;notes:string;activeMode:"QUARK"|"ATIVO"|"DESLIGADO";sourceLabel?:string};
 
@@ -32,10 +33,12 @@ const hasPaymentDifference=(item:AggregationMonthlyRecord)=>Math.abs(item.baseVa
 export function BenefitsPage({onImport,shortcut,reviewMonth,reviewRequest=0,active=true}:{onImport?:()=>void;shortcut?:BenefitsShortcut;reviewMonth?:string;reviewRequest?:number;active?:boolean}={}){
   const[selection,setSelection]=useState<{tool:BenefitTool;request:number}>({tool:shortcut??"aggregation",request:reviewRequest});
   const[mealVisited,setMealVisited]=useState(false);
+  const[kmVisited,setKmVisited]=useState(false);
   const tool=selection.request===reviewRequest?selection.tool:shortcut??selection.tool;
   const setTool=(next:BenefitTool)=>{
     setSelection({tool:next,request:reviewRequest});
     if(next==="meal")setMealVisited(true);
+    if(next==="km")setKmVisited(true);
   };
   const isPlan=tool==="health"||tool==="dental";
   return <div className="stack-gap">
@@ -45,9 +48,11 @@ export function BenefitsPage({onImport,shortcut,reviewMonth,reviewRequest=0,acti
       <button className={tool==="meal"?"active":""} aria-pressed={tool==="meal"} onClick={()=>setTool("meal")}><UtensilsCrossed size={18}/><span><strong>Vale Alimentação</strong><small>Ocorrências por período e histórico</small></span></button>
       <button className={tool==="health"?"active":""} aria-pressed={tool==="health"} onClick={()=>setTool("health")}><HeartPulse size={18}/><span><strong>Plano de Saúde</strong><small>Conferência com a folha importada</small></span></button>
       <button className={tool==="dental"?"active":""} aria-pressed={tool==="dental"} onClick={()=>setTool("dental")}><Stethoscope size={18}/><span><strong>Plano Odontológico</strong><small>Conferência com a folha importada</small></span></button>
+      <button className={tool==="km"?"active":""} aria-pressed={tool==="km"} onClick={()=>setTool("km")}><CarFront size={18}/><span><strong>KM</strong><small>Rotas e pagamento semanal</small></span></button>
     </div>
     {tool==="aggregation"&&<AggregationModule key={reviewRequest} active={active} review={shortcut==="aggregation"} initialMonth={reviewMonth}/>}
     {mealVisited&&<div hidden={tool!=="meal"}><MealBenefitModule active={active&&tool==="meal"}/></div>}
+    {kmVisited&&<div hidden={tool!=="km"}><KmBenefitModule/></div>}
     {isPlan&&<PlanBenefitModule key={`${tool}:${reviewRequest}`} kind={tool} onImport={onImport} initialMonthly={shortcut===tool}/>}
   </div>;
 }

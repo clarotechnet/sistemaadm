@@ -87,7 +87,7 @@ test("health and dental comparisons live in Benefits after meals and reuse the p
   assert.doesNotMatch(payroll, /<PlanComparison|id:"health"|id:"dental"/);
   const moduleTabs = benefits.match(/<div className="benefit-module-tabs">([\s\S]*?)<\/div>/)?.[1] ?? "";
   const moduleLabels = [...moduleTabs.matchAll(/<strong>([^<]+)<\/strong><small>/g)].map(match => match[1]);
-  assert.deepEqual(moduleLabels, ["Agregamento", "Vale Alimentação", "Plano de Saúde", "Plano Odontológico"]);
+  assert.deepEqual(moduleLabels, ["Agregamento", "Vale Alimentação", "Plano de Saúde", "Plano Odontológico", "KM"]);
   assert.match(benefits, /<PlanBenefitModule key=\{`\$\{tool\}:\$\{reviewRequest\}`\} kind=\{tool\}/);
   const monthPicker=await readFile(new URL("../app/ui/components/PayrollMonthPicker.tsx",import.meta.url),"utf8");
   assert.match(benefits, /<PayrollMonthPicker/);

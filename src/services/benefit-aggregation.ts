@@ -29,7 +29,7 @@ type MonthlyRow = {
   admission_date:string|null; termination_date:string|null; absence_days:number|string; medical_days:number|string;
   vacation_days:number|string; maintenance_vehicle_days:number|string; employment_days:number|string; payable_days:number|string; amount_due:number|string;
   calculation_note:string; synced_at:string;
-  fleet_maintenance_days?:number|null; fleet_synced_at?:string|null; maintenance_is_manual?:boolean;
+  fleet_maintenance_days?:number|null; fleet_synced_at?:string|null; fleet_run_id?:string|null; maintenance_is_manual?:boolean;
 };
 
 const baseFromRow=(row:BaseRow):AggregationBaseRecord=>({
@@ -45,7 +45,8 @@ const monthlyFromRow=(row:MonthlyRow):AggregationMonthlyRecord=>({
   absenceDays:Number(row.absence_days??0),medicalDays:Number(row.medical_days??0),vacationDays:Number(row.vacation_days??0),
   maintenanceVehicleDays:Number(row.maintenance_vehicle_days??0),employmentDays:Number(row.employment_days??30),payableDays:Number(row.payable_days??30),amountDue:Number(row.amount_due??0),
   calculationNote:row.calculation_note??"",syncedAt:row.synced_at,
-  fleetMaintenanceDays:row.fleet_maintenance_days??null,fleetSyncedAt:row.fleet_synced_at??null,maintenanceIsManual:row.maintenance_is_manual??false,
+  fleetMaintenanceDays:row.fleet_maintenance_days??null,fleetSyncedAt:row.fleet_synced_at??null,
+  fleetRunId:row.fleet_run_id??null,maintenanceIsManual:row.maintenance_is_manual??false,
 });
 
 export type AggregationDraft = { rows: AggregationMonthlyRecord[]; signature: string | null };
@@ -146,7 +147,7 @@ export async function listAggregationMonthly(competence:string):Promise<Aggregat
   if(!month)return [];
   const [monthly,fleet,manual]=await Promise.all([
     supabase.from("benefit_aggregation_monthly").select("*").eq("competence",month+"-01").order("employee_name"),
-    supabase.from("benefit_aggregation_fleet_days").select("aggregation_id,days,synced_at").eq("competence",month+"-01"),
+    supabase.from("benefit_aggregation_fleet_days").select("aggregation_id,days,synced_at,run_id").eq("competence",month+"-01"),
     supabase.from("benefit_aggregation_monthly_overrides").select("aggregation_id").eq("competence",month+"-01"),
   ]);
   if(monthly.error||fleet.error||manual.error)throw monthly.error??fleet.error??manual.error;
@@ -155,6 +156,7 @@ export async function listAggregationMonthly(competence:string):Promise<Aggregat
   return ((monthly.data??[]) as MonthlyRow[]).map(row=>({
     ...monthlyFromRow(row),fleetMaintenanceDays:fleetById.get(row.aggregation_id)?.days??null,
     fleetSyncedAt:fleetById.get(row.aggregation_id)?.synced_at??null,
+    fleetRunId:fleetById.get(row.aggregation_id)?.run_id??null,
     maintenanceIsManual:manualIds.has(row.aggregation_id),
   }));
 }
@@ -194,30 +196,51 @@ export async function saveAggregationMaintenance(competence:string,aggregationId
 
 export type AggregationMaintenanceChange={
   id:string;
-  previous_days:number;
+  event_kind:"MANUAL"|"FROTA"|"USAR_FROTA"|"INICIAL_FROTA"|"INICIAL_MANUAL"|"ULTIMA_CONSULTA";
+  previous_days:number|null;
   new_days:number;
-  previous_source:"MANUAL"|"FROTA"|"SEM_AJUSTE";
+  previous_source:"MANUAL"|"FROTA"|"SEM_AJUSTE"|null;
   recorded_by_name:string|null;
   recorded_at:string;
+  fleet_run_id:string|null;
+  source_as_of:string|null;
+  manual_preserved:boolean;
 };
 
-export async function listAggregationMaintenanceHistory(competence:string,aggregationId:string){
-  const month=fleetCompetence(competence);
+export async function listAggregationMaintenanceHistory(item:AggregationMonthlyRecord){
+  const month=fleetCompetence(item.competence);
   const supabase=createSupabaseBrowserClient();
   const history:AggregationMaintenanceChange[]=[];
   const pageSize=500;
   for(let offset=0;;offset+=pageSize){
     const {data,error}=await supabase.from("benefit_aggregation_maintenance_history")
-      .select("id,previous_days,new_days,previous_source,recorded_by_name,recorded_at")
-      .eq("competence",month).eq("aggregation_id",aggregationId)
+      .select("id,event_kind,previous_days,new_days,previous_source,recorded_by_name,recorded_at,fleet_run_id,source_as_of,manual_preserved")
+      .eq("competence",month).eq("aggregation_id",item.aggregationId)
       .order("recorded_at",{ascending:false}).order("id",{ascending:false})
       .range(offset,offset+pageSize-1);
-    if(error?.code==="PGRST205"||error?.code==="42P01")throw new Error("O histórico de ajustes precisa ser instalado no Supabase do RH.");
+    if(["PGRST205","42P01","42703"].includes(error?.code??""))throw new Error("Atualize o histórico de manutenção no Supabase do RH para consultar as origens.");
     if(error)throw new Error(error.message);
     const page=(data??[]) as AggregationMaintenanceChange[];
     history.push(...page);
-    if(page.length<pageSize)return history;
+    if(page.length<pageSize)break;
   }
+  // Uma reconsulta com os mesmos dias atualiza a linha, sem gerar outro ajuste.
+  // Usa a execução específica do colaborador, inclusive quando outra consulta o ignorou por conflito.
+  const hasSync=history.some(change=>change.fleet_run_id===item.fleetRunId &&
+    (change.event_kind==="FROTA"||change.event_kind==="INICIAL_FROTA"));
+  if(item.fleetRunId && item.fleetSyncedAt && item.fleetMaintenanceDays!=null && !hasSync){
+    const {data}=await supabase.from("benefit_aggregation_fleet_sync_runs")
+      .select("triggered_by_name,source_as_of")
+      .eq("id",item.fleetRunId).eq("competence",month).eq("status","SUCCESS").maybeSingle();
+    // A linha da apuração já comprova data e valor, mesmo se o nome estiver indisponível.
+    history.push({
+      id:item.fleetRunId,event_kind:"ULTIMA_CONSULTA",previous_days:null,previous_source:null,
+      new_days:item.fleetMaintenanceDays,recorded_by_name:data?.triggered_by_name??null,
+      recorded_at:item.fleetSyncedAt,fleet_run_id:item.fleetRunId,source_as_of:data?.source_as_of??null,manual_preserved:false,
+    });
+    history.sort((a,b)=>Date.parse(b.recorded_at)-Date.parse(a.recorded_at));
+  }
+  return history;
 }
 
 function safeSheetName(value:string,fallback:string){

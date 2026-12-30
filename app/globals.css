@@ -749,7 +749,7 @@ body{font-size:14px}.control-shell{min-height:100vh;display:flex;--sidebar-width
 :root[data-theme="dark"] .aggregation-notes-cell{color:#b6bcc3}
 
 /* Benefícios independente · Agregamento */
-.benefit-module-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.benefit-module-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
 .benefit-module-tabs>button{display:flex;align-items:center;gap:12px;text-align:left;padding:16px;border:1px solid #ddd;border-radius:10px;background:#fff;color:#222;cursor:pointer}
 .benefit-module-tabs>button>span{display:flex;flex-direction:column;gap:3px}.benefit-module-tabs strong{font-size:12px}.benefit-module-tabs small{font-size:8px;color:#777}
 .benefit-module-tabs>button.active{border-color:#e31a1a;background:#fff7f7;color:#c81313;box-shadow:0 4px 14px rgba(190,20,20,.08)}

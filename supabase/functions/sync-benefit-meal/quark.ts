@@ -67,7 +67,7 @@ export function mealDuration(value: unknown): number | null {
   const numeric = Number(raw.replace(",", "."));
   return Number.isFinite(numeric) ? numeric : null;
 }
-function pageList(payload: unknown): Obj[] {
+export function pageList(payload: unknown): Obj[] {
   if (Array.isArray(payload)) {
     if (payload.some(item => !item || typeof item !== "object" || Array.isArray(item))) throw new Error("Lista QuarkRH com registros inválidos.");
     return payload.map(object);
@@ -87,7 +87,7 @@ function pageList(payload: unknown): Obj[] {
   })) return pageList(value);
   throw new Error("Resposta QuarkRH sem lista reconhecida; a contagem não foi considerada zero.");
 }
-function totalPages(payload: unknown): number | null {
+export function totalPages(payload: unknown): number | null {
   const data = object(payload);
   for (const [key, value] of Object.entries(data)) {
     if (["TOTALPAGINAS", "TOTALPAGES", "QUANTIDADEPAGINAS", "PAGES"].includes(key.replace(/[^a-z]/gi, "").toUpperCase())) {

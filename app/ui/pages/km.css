@@ -1,0 +1,102 @@
+.km-benefit { min-width: 0; }
+.km-benefit .panel { background: var(--card); border-color: var(--border); color: var(--text); }
+.km-benefit .km-panel { padding: 18px; display: grid; gap: 14px; min-width: 0; grid-template-columns: minmax(0,1fr); overflow: visible; }
+.km-benefit h3 { margin: 0; font-size: 16px; font-weight: 650; }
+.km-benefit small { display: block; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.km-benefit label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 600; min-width: 0; }
+.km-benefit input, .km-benefit select {
+  width: 100%; min-width: 0; height: 40px; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 7px; font: inherit; font-size: 13px; padding: 0 10px;
+}
+.km-benefit input:focus, .km-benefit select:focus { outline: 2px solid var(--primary); outline-offset: 1px; }
+.km-benefit input:disabled { opacity: .6; }
+.km-benefit .button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; white-space: nowrap; }
+.km-benefit .km-issue, .km-benefit .km-alert { margin: 0; color: var(--warning); font-size: 13px; }
+.km-benefit .km-alert { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px; border-color: var(--warning); }
+.km-controls, .km-topline, .km-pending, .km-enrollment fieldset {
+  display: flex; flex-wrap: wrap; align-items: end; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0;
+}
+.km-controls label { flex: 0 1 190px; }
+.km-topline, .km-pending { align-items: center; }
+.km-topline > div:first-child { margin-right: auto; }
+.km-filters {
+  display: grid; gap: 10px; grid-template-columns: minmax(0,1.35fr) minmax(0,1fr) minmax(0,1.15fr) minmax(0,1.45fr) minmax(0,.8fr) auto;
+  align-items: end; min-width: 0; margin: 0; padding: 0; border: 0;
+}
+.km-filters > label, .km-filters > .multi-filter { gap: 6px; margin: 0; }
+.km-filters .multi-filter > span { font-size: 12px; }
+.km-filters .multi-filter-trigger { height: 40px; font-size: 13px; }
+.km-pending .km-issue { flex: 1 1 290px; }
+.km-periods { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 12px; }
+.km-periods > div {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 13px 15px;
+  background: var(--bg); border-radius: 8px; border: 1px solid var(--border); color: var(--muted); font-size: 12px;
+}
+.km-periods svg, .km-empty > svg { color: var(--primary); }
+.km-periods strong { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; color: var(--text); font-size: 13px; }
+.km-periods input { font-variant-numeric: tabular-nums; }
+.km-total { padding-right: 12px; text-align: right; }
+.km-total strong { display: block; margin-top: 4px; font-size: 20px; color: var(--text); font-variant-numeric: tabular-nums; }
+.km-progress { margin: 0; font-size: 13px; font-weight: 600; }
+.km-benefit .km-empty { text-align: center; padding: 30px 14px; color: var(--muted); }
+.km-empty > svg { display: block; margin: 0 auto; }
+.km-empty h3 { margin-top: 8px; color: var(--text); }
+.km-empty p { margin: 6px auto 14px; }
+.km-enrollment { padding: 14px; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; }
+.km-enrollment fieldset > label { flex: 0 1 165px; }
+.km-enrollment fieldset > .km-liters { flex-basis: 110px; }
+.km-member, .km-search { flex: 1 1 300px; min-width: 0; align-self: center; }
+.km-member, .km-matches button { display: flex; gap: 10px; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
+.km-directory { margin-top: 12px; }
+.km-directory > p { font-size: 13px; margin: 8px 0 0; }
+.km-matches { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 8px; max-height: 210px; overflow: auto; }
+.km-matches button { cursor: pointer; width: 100%; text-align: left; padding: 10px 12px; background: transparent;
+  color: var(--text); border: 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.km-matches button:nth-child(odd) { border-right: 1px solid var(--border); }
+.km-matches button span:last-child { flex: none; color: var(--text); font-size: 12px; font-weight: 600;
+  border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; }
+.km-matches button:hover span:last-child, .km-matches button:focus-visible span:last-child { border-color: var(--primary); }
+.km-matches button:hover, .km-matches button:focus-visible { background: var(--bg); outline-offset: -2px; }
+.km-enrollment .km-issue { margin-top: 8px; }
+.km-benefit .table-scroll { min-width: 0; max-height: 65vh; overflow: auto; }
+.km-benefit .km-members { min-width: 820px; }
+.km-benefit .km-report { min-width: 985px; font-variant-numeric: tabular-nums; }
+.km-benefit .km-report th, .km-benefit .km-report td { padding: 10px 8px; }
+.km-report tr > :is(td,th):nth-child(n+3):nth-child(-n+10) { text-align: center; }
+.km-benefit .data-table .button { min-height: 31px; padding: 5px 9px; font-size: 12px; }
+.km-report .km-issue { display: inline-block; max-width: 175px; white-space: normal; }
+.km-report .km-formula { margin: 4px 6px; color: var(--muted); white-space: normal; }
+.km-report .km-formula strong { color: var(--text); }
+.km-calendar { display: grid; grid-template-columns: repeat(2,1fr); gap: 16px; padding: 10px 6px; }
+.km-calendar > div > div { display: grid; grid-template-columns: 85px 60px 1fr auto; gap: 6px; margin-top: 6px;
+  padding: 6px 0; border-top: 1px solid var(--border); font-size: 12px; }
+.km-calendar span { color: var(--muted); white-space: normal; }
+@media (max-width: 1190px) {
+  .km-filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@media (max-width: 760px) {
+  .km-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .km-benefit .km-panel { padding: 12px; gap: 12px; }
+  .km-periods { grid-template-columns: 1fr; gap: 8px; }
+  .km-controls > label, .km-enrollment fieldset > label, .km-member, .km-search { flex: 1 1 145px; }
+  .km-controls .button, .km-enrollment .button, .km-topline .button { flex: 1 1 auto; }
+  .km-topline .km-total { text-align: left; }
+  .km-search { flex-basis: 100%; }
+  .km-matches { grid-template-columns: minmax(0, 1fr); }
+  .km-matches button:nth-child(odd) { border-right: 0; }
+  .km-benefit .km-report { width: 100%; min-width: 0; max-height: none; }
+  .km-report thead { position: absolute; clip-path: inset(100%); width: 1px; height: 1px; overflow: hidden; }
+  .km-report, .km-report tbody, .km-report tr, .km-report td { display: block; }
+  .km-report tr.km-person { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); border-top: 1px solid var(--border); }
+  .km-report .km-person td { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  .km-report tr.km-person td:is(:first-child,:nth-child(7),:last-child) { grid-column: 1 / -1; }
+  .km-report tr.km-person > td:nth-child(n) { text-align: left; font-size: 13px; }
+  .km-report td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 11px; margin-bottom: 3px; }
+  .km-report .km-issue { max-width: 100%; }
+  .km-calendar { grid-template-columns: 1fr; }
+  .km-calendar > div > div { grid-template-columns: 1fr 1fr; white-space: normal; }
+}
+@media (max-width: 385px) {
+  .km-filters { grid-template-columns: 1fr; }
+}

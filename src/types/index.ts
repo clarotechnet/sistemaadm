@@ -62,6 +62,7 @@ export interface AggregationMonthlyRecord {
   fleetMaintenanceDays?: number | null;
   maintenanceIsManual?: boolean;
   fleetSyncedAt?: string | null;
+  fleetRunId?: string | null;
   employmentDays: number;
   payableDays: number;
   amountDue: number;

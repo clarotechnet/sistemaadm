@@ -135,8 +135,86 @@ try{
     assert.deepEqual(audit.find(row=>row.kind==="MEAL_RATE")?.new_value,{daily_value:27.5,fixed_days:null});
     assert.equal(audit.filter(row=>row.kind==="CLOSING_REOPENED").length,1);
     assert.ok(audit.every(row=>row.actor_name==="RH Teste"));
+    await sql.unsafe("reset role");
+    const legacyMonth="2026-10-01",fleetMonth="2026-11-01";
+    await sql`alter table public.benefit_aggregation_monthly_overrides disable trigger benefit_aggregation_record_manual_maintenance`;
+    await sql`insert into public.benefit_aggregation_monthly_overrides(competence,aggregation_id,maintenance_vehicle_days,updated_by)
+      values(${legacyMonth},${baseId},4,${actor})`;
+    await sql`alter table public.benefit_aggregation_monthly_overrides enable trigger benefit_aggregation_record_manual_maintenance`;
+    await sql`insert into public.benefit_aggregation_monthly(competence,aggregation_id,employee_name,cpf,base_value,employment_status)
+      values(${fleetMonth},${baseId},'Pessoa de Teste',${cpf},1000,'ATIVO')`;
+    await sql.unsafe(`create or replace function rh_frota_private.fetch_days(p_competence date) returns jsonb
+      language sql as $$select jsonb_build_object('rows',jsonb_build_array(jsonb_build_object('cpf','${cpf}',
+        'days',current_setting('qa.fleet_days')::int)),'blocked_cpfs','[]'::jsonb,'unlinked_count',0,'as_of',p_competence)$$`);
+    const sync=async (days,competence=fleetMonth)=>{
+      await sql`select set_config('qa.fleet_days',${String(days)},true)`;
+      const [{result}]=await sql`select public.sync_benefit_frota_maintenance(${competence}) as result`;
+      assert.equal(result.ok,true,result.error);
+    };
+    await role("authenticated",actor);
+    await sync(1);
+    const beforeHistory=await sql`select maintenance_vehicle_days,amount_due from public.benefit_aggregation_monthly where competence=${fleetMonth}`;
+    await sql.unsafe("reset role");
+    const origins=await readFile(new URL("../supabase/migrations/20261228195703_aggregation_maintenance_origins.sql",import.meta.url),"utf8");
+    for(let i=0;i<2;i++)await sql.unsafe(origins.replace(/^(?:begin|commit);\s*$/gmi,""));
+    await role("authenticated",actor);
+    assert.deepEqual(await sql`select maintenance_vehicle_days,amount_due from public.benefit_aggregation_monthly where competence=${fleetMonth}`,beforeHistory);
+    const maintenance=async()=>Array.from(await sql`select event_kind,previous_days,new_days,recorded_by_name,manual_preserved
+      from public.benefit_aggregation_maintenance_history where competence=${fleetMonth} order by recorded_at,id`);
+    assert.deepEqual(await maintenance(),[
+      {event_kind:"INICIAL_FROTA",previous_days:null,new_days:1,recorded_by_name:"RH Teste",manual_preserved:false},
+    ]);
+    const [legacy]=await sql`select event_kind,new_days,recorded_by_name from public.benefit_aggregation_maintenance_history where competence=${legacyMonth}`;
+    assert.deepEqual(legacy,{event_kind:"INICIAL_MANUAL",new_days:4,recorded_by_name:"RH Teste"});
+    assert.equal((await sql`select count(*)::int n from public.benefit_aggregation_maintenance_history where competence=${month}`)[0].n,2);
+    await sync(1);
+    assert.equal((await maintenance()).length,1);
+    await sync(2);
+    await sql`select public.confirm_benefit_aggregation_maintenance(${fleetMonth},${baseId},0)`;
+    await sync(3);
+    assert.equal((await sql`select maintenance_vehicle_days from public.benefit_aggregation_monthly where competence=${fleetMonth}`)[0].maintenance_vehicle_days,0);
+    await sql`select public.use_benefit_frota_maintenance(${fleetMonth},${baseId})`;
+    assert.deepEqual((await maintenance()).slice(1).map(h=>[h.event_kind,h.previous_days,h.new_days,h.manual_preserved]),[
+      ["FROTA",1,2,false],["MANUAL",2,0,false],["FROTA",2,3,true],["USAR_FROTA",0,3,false],
+    ]);
+    await sync(0);
+    assert.equal((await maintenance()).at(-1).new_days,0);
+    await sync(1,"2026-09-01");
+    const [firstFleet]=await sql`select event_kind,previous_source,previous_days,new_days,recorded_by_name
+      from public.benefit_aggregation_maintenance_history where competence='2026-09-01' and aggregation_id=${baseId}`;
+    assert.deepEqual(firstFleet,{event_kind:"FROTA",previous_source:"SEM_AJUSTE",previous_days:0,new_days:1,recorded_by_name:"RH Teste"});
+    const feed=await sql`select subject from public.benefit_adjustments_feed where kind='MAINTENANCE' and competence=${fleetMonth}`;
+    assert.equal(feed.length,2);
+    assert.ok(feed.some(row=>row.subject.includes("Usar Frota")));
+    await reject(()=>sql`delete from public.benefit_aggregation_maintenance_history`,{code:"42501"});
+    console.log("Origens recuperadas, mudanças da Frota, ajuste preservado, retorno e atualização sem duplicatas verificados.");
+    await sql.unsafe("reset role");
+    const km=await readFile(new URL("../supabase/migrations/20261229124230_benefit_km_weekly.sql",import.meta.url),"utf8");
+    await sql.unsafe(km.replace(/^(?:begin|commit);\s*$/gmi,""));
+    await role("authenticated",actor);
+    await sql`insert into public.benefit_km_base(employee_id,plate,active) values(${employee},'ABC1D23',true)`;
+    const [kmEntry]=await sql`select employee_id, plate, updated_by from public.benefit_km_base`;
+    assert.deepEqual(kmEntry,{employee_id:employee,plate:"ABC1D23",updated_by:actor});
+    await sql.unsafe("reset role");
+    const kmPeriods=await readFile(new URL("../supabase/migrations/20261229183239_benefit_km_liters_period.sql",import.meta.url),"utf8");
+    await sql.unsafe(kmPeriods.replace(/^(?:begin|commit);\s*$/gmi,""));
+    await role("authenticated",actor);
+    const [beforeLiters]=await sql`select liters from public.benefit_km_base where employee_id=${employee}`;
+    assert.equal(beforeLiters.liters,null);
+    await sql`update public.benefit_km_base set liters=30.125 where employee_id=${employee}`;
+    assert.equal(Number((await sql`select liters from public.benefit_km_base`)[0].liters),30.125);
+    await reject(()=>sql`update public.benefit_km_base set liters=0`,{code:"23514"});
+    await reject(()=>sql`select public.get_benefit_km_fleet(current_date-1,current_date-8)`,{code:"22023"});
+    await reject(()=>sql`update public.benefit_km_base set plate='abc'`,{code:"23514"});
+    await reject(()=>sql`insert into public.benefit_km_base(employee_id,plate) values(${employee},'DEF1234')`,{code:"23505"});
+    await reject(()=>sql`update public.benefit_km_base set updated_by=${viewer}`,{code:"42501"});
+    await sql`update public.benefit_km_base set plate='XYZ7654',active=false where employee_id=${employee}`;
+    await reject(()=>sql`select public.get_benefit_km_fleet(current_date)`,/Cadastre/);
     await role("authenticated",viewer);
-    for(const table of ["benefit_adjustments_feed","benefit_aggregation_closings","rh_schedule_employee_links"]){
+    await reject(()=>sql`select public.get_benefit_km_fleet(current_date)`,{code:"42501"});
+    await reject(()=>sql`select public.get_benefit_km_fleet(current_date-1,current_date-6)`,{code:"42501"});
+    assert.deepEqual(await sql`update public.benefit_km_base set liters=100 returning liters`.then(rows=>[...rows]),[]);
+    for(const table of ["benefit_km_base","benefit_adjustments_feed","benefit_aggregation_maintenance_history","benefit_aggregation_closings","rh_schedule_employee_links"]){
       assert.equal((await sql.unsafe(`select count(*)::int n from public.${table}`))[0].n,0);
     }
     await reject(()=>sql`select public.change_benefit_aggregation_closing(${month},null,${official})`,/Acesso negado/);

@@ -52,11 +52,58 @@ async function createFixture(viewport, hasPayroll = true, baseMode = "normal", o
     else if (table === "profiles") body = actorProfile;
     else if (table === "system_settings") body = { mask_cpf: false, file_retention: "NONE", financial_tolerance: 0.01 };
     else if (table === "employees") body = options.employees ?? [];
+    else if (options.km && table === "benefit_km_base") {
+      if(request.method()==="POST"){
+        const member=request.postDataJSON();
+        assert.ok(["ABC1D23","DEF5678"].includes(member.plate));
+        assert.equal(member.liters,30);
+        options.km.members.push(member);
+        body={employee_id:member.employee_id};
+      } else if (request.method()==="PATCH") {
+        Object.assign(options.km.members[0],request.postDataJSON());
+        body={employee_id:options.km.members[0].employee_id};
+      } else body=options.km.members;
+    }
+    else if (options.km && table === "get_benefit_km_fleet") {
+      const {p_reference,p_start}=request.postDataJSON();
+      assert.equal(p_reference,"2026-12-28");
+      assert.equal(p_start,options.km.start ?? "2026-12-23");
+      body={start:p_start,reference:p_reference,checked_at:"2026-12-29T15:00:00Z",unlinked:0,days:options.km.days};
+    }
+    else if (options.km && table === "sync-benefit-km") {
+      const {ids,mode,reference,periods}=request.postDataJSON();
+      assert.equal(reference,"2026-12-29");
+      assert.deepEqual(periods,{reviewStart:options.km.start ?? "2026-12-23",reviewEnd:"2026-12-28",
+        routeStart:"2027-01-04",routeEnd:options.km.end ?? "2027-01-10"});
+      assert.deepEqual([...ids].sort(),options.km.members.map(member=>member.employee_id).sort());
+      options.km.calls.push(mode);
+      const events=mode==="ponto" && periods.reviewStart<="2026-12-24" ? [
+        {employee_id:options.km.members[0].employee_id,event_type:"ATESTADO",start_date:"2026-12-24",end_date:"2026-12-24"},
+      ] : [];
+      body={events,issues:{},checked:ids};
+    }
+    else if (options.km && table === "rh_schedule_snapshots") {
+      const month=url.searchParams.get("schedule_month").slice(3,10);
+      const dates=Array.from({length:31},(_,index)=>month+"-"+String(index+1).padStart(2,"0"));
+      const assignments=Object.fromEntries(dates.map(date=>[date,["2027-01-08","2027-01-09","2027-01-10"].includes(date)?"F":"T1"]));
+      body={schedule_month:month+"-01",revision:1,synced_at:"2026-12-27T10:00:00Z",
+        schedules:[{city:"Natal",sector:"Campo",dates,people:[{login:"Z012",name:"Pessoa Exemplo",assignments}]},
+          {city:"Recife",sector:"Suporte",dates,people:[{login:"Z013",name:"Pessoa de Conferência",assignments}]}]};
+    }
     else if (options.operations && table === "get_aggregation_overview") {
       const official=options.operations.closings.find(item=>!item.reopened_at);
       body={rows:1,differences:1,approvedRevision:official?.revision??null};
     }
     else if (options.operations && table === "get_benefit_aggregation_draft") body={rows:[options.operations.row],signature:"fixture-draft"};
+    else if (options.operations && table === "benefit_aggregation_maintenance_history") {
+      assert.equal(url.searchParams.get("aggregation_id"),"eq.base-test");
+      assert.equal(url.searchParams.get("competence"),"eq.2026-10-01");
+      body=options.operations.history;
+    }
+    else if (options.operations && table === "benefit_aggregation_fleet_sync_runs") {
+      assert.equal(url.searchParams.get("id"),"eq.fleet-latest");
+      body={triggered_by_name:"RH Atual",source_as_of:"2026-10-16"};
+    }
     else if (options.operations && table === "rh_schedule_snapshots") {
       body=url.searchParams.get("schedule_month")==="eq.2026-10-01"?[options.operations.schedule]:[];
     }
@@ -138,8 +185,8 @@ async function planWorkbook(page, headers, rows) {
   return {name:"base-planos-teste.xlsx",mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",buffer:Buffer.from(bytes)};
 }
 
-async function selectBaseFilter(page, label, values) {
-  await page.locator(".plan-base-filters").getByRole("button",{name:label,exact:true}).click();
+async function selectBaseFilter(page, label, values, selector=".plan-base-filters") {
+  await page.locator(selector).getByRole("button",{name:label,exact:true}).click();
   const popup=page.getByRole("dialog",{name:`Filtrar por ${label}`,exact:true});
   await popup.getByRole("button",{name:"Mostrar todas",exact:true}).click();
   for(const value of values)await popup.getByRole("checkbox",{name:value,exact:true}).check();
@@ -159,7 +206,175 @@ async function showPlanHistory(page, enabled) {
 try {
   const { context, page } = await createFixture({ width: 1366, height: 768 });
   const modules = page.locator(".benefit-module-tabs");
-  assert.deepEqual(await modules.locator("strong").allTextContents(), ["Agregamento", "Vale Alimentação", "Plano de Saúde", "Plano Odontológico"]);
+  assert.deepEqual(await modules.locator("strong").allTextContents(), ["Agregamento", "Vale Alimentação", "Plano de Saúde", "Plano Odontológico", "KM"]);
+  const km={members:[],days:[],calls:[]};
+  const kmId="10000000-0000-4000-8000-000000000007";
+  const weekly=await createFixture({width:1280,height:820},true,"normal",{km,employees:[
+    {id:kmId,full_name:"Pessoa Exemplo",cpf:"52998224725",department:"Campo",status:"ATIVO",mapped_city:"Natal",external_id:"qa",external_unit_id:"unidade"},
+    {id:"outro",full_name:"Pessoa de Conferência",cpf:"11144477735",department:"Suporte",status:"ATIVO",
+      mapped_city:"Recife",external_id:"qa2",external_unit_id:"unidade"},
+    {id:"sem-cpf",full_name:"Ana Teste",cpf:null,department:"Apoio",status:"ATIVO"},
+    {id:"inativo",full_name:"Fora da equipe",status:"DESLIGADO"},
+  ]});
+  const screen=weekly.page;
+  await screen.clock.setFixedTime(new Date("2026-12-29T12:00:00Z"));
+  await screen.getByRole("button",{name:/^KM/}).click();
+  const kmCardColors=()=>screen.locator(".km-benefit .panel").evaluateAll(cards=>cards.map(card=>getComputedStyle(card).backgroundColor));
+  await screen.getByRole("button",{name:"Ativar tema escuro",exact:true}).click();
+  await screen.locator(".km-benefit .km-empty h3").waitFor();
+  const darkCards=await kmCardColors();
+  const darkSurface=await screen.locator(".km-benefit .tabs").evaluate(node=>getComputedStyle(node).backgroundColor);
+  assert.notEqual(darkSurface,"rgb(255, 255, 255)");
+  assert.deepEqual(darkCards,[darkSurface,darkSurface]);
+  await screen.getByRole("button",{name:"Abrir base de dados"}).click();
+  assert.deepEqual(await kmCardColors(),[darkSurface]);
+  const directory=screen.getByRole("group",{name:"Funcionários encontrados"});
+  assert.equal(await directory.getByRole("button").count(),3);
+  const plateInput=screen.getByLabel("Placa do veículo");
+  const kmSearch=screen.getByPlaceholder("Digite o nome ou CPF");
+  const addMember=screen.getByRole("button",{name:"Adicionar ao KM",exact:true});
+  assert.ok(await plateInput.isEnabled() && await addMember.isEnabled());
+  await plateInput.fill("abc-1d23");
+  await kmSearch.fill("pessoa");
+  await addMember.click();
+  await screen.getByRole("alert").filter({hasText:/Selecione um funcionário/}).waitFor();
+  assert.equal(km.members.length,0);
+  await kmSearch.fill("conferencia");
+  await kmSearch.press("Enter");
+  assert.equal(await plateInput.inputValue(),"ABC1D23");
+  await screen.getByRole("button",{name:"Trocar",exact:true}).click();
+  await directory.getByRole("button",{name:/Ana Teste/}).click();
+  await screen.getByRole("button",{name:"Salvar como inativo"}).waitFor();
+  await screen.getByRole("button",{name:"Cancelar",exact:true}).click();
+  await screen.getByRole("button",{name:"Ativar tema claro",exact:true}).click();
+  assert.notEqual((await kmCardColors())[0],darkSurface);
+  await kmSearch.fill("529.982.247-25");
+  assert.equal(await directory.getByRole("button").count(),1);
+  await screen.getByRole("button",{name:/Pessoa Exemplo/}).click();
+  await plateInput.fill("abc-1");
+  await addMember.click();
+  await screen.getByRole("alert").filter({hasText:/Confira a placa/}).waitFor();
+  await plateInput.fill("abc-1d23");
+  await addMember.click();
+  await screen.getByRole("alert").filter({hasText:/Informe os litros/}).waitFor();
+  const litersInput=screen.getByLabel("Litros",{exact:true});
+  await litersInput.fill("30");
+  await addMember.click();
+  await screen.getByRole("cell",{name:"ABC1D23"}).waitFor();
+  await screen.getByRole("cell",{name:"30",exact:true}).waitFor();
+  await screen.getByRole("button",{name:/Editar KM de/}).click();
+  assert.equal(await litersInput.inputValue(),"30");
+  await litersInput.fill("25,5");
+  await screen.getByRole("button",{name:"Salvar alterações"}).click();
+  await screen.getByRole("cell",{name:"25,5",exact:true}).waitFor();
+  await screen.getByRole("button",{name:/Editar KM de/}).click();
+  await litersInput.fill("30");
+  await screen.getByRole("button",{name:"Salvar alterações"}).click();
+  await screen.getByRole("cell",{name:"30",exact:true}).waitFor();
+  assert.equal(await directory.getByRole("button",{name:/Pessoa Exemplo/}).count(),0);
+  await directory.getByRole("button",{name:/Pessoa de Conferência/}).click();
+  await plateInput.fill("def5678");
+  await litersInput.fill("30");
+  await addMember.click();
+  await screen.getByRole("cell",{name:"DEF5678"}).waitFor();
+  const kmFilters=screen.getByRole("group",{name:"Filtros do KM"});
+  const memberPlates=screen.locator(".km-members tbody td:nth-child(5)");
+  await selectBaseFilter(screen,"Setor",["Campo","Suporte"],".km-filters");
+  assert.equal(await memberPlates.count(),2);
+  await selectBaseFilter(screen,"Cidade",["Recife"],".km-filters");
+  await kmFilters.getByLabel("Nome",{exact:true}).fill("conferencia");
+  await kmFilters.getByLabel("CPF",{exact:true}).fill("111.444.777-35");
+  assert.deepEqual(await memberPlates.allTextContents(),["DEF5678"]);
+  await kmFilters.getByLabel("Placa",{exact:true}).fill("abc");
+  assert.equal(await memberPlates.count(),0);
+  await kmFilters.getByRole("button",{name:"Limpar filtros"}).click();
+  assert.equal(await memberPlates.count(),2);
+  await screen.getByRole("button",{name:"Relatório semanal"}).click();
+  await screen.getByLabel("Data de referência").fill("2026-12-29");
+  const generateKm=screen.getByRole("button",{name:"Gerar relatório",exact:true});
+  assert.equal(await generateKm.isDisabled(),true);
+  await screen.getByLabel(/Preço por litro/).fill("6,29");
+  assert.equal(await screen.getByLabel("Início da conferência").inputValue(),"2026-12-23");
+  assert.equal(await screen.getByLabel("Fim da conferência").inputValue(),"2026-12-28");
+  assert.equal(await screen.getByLabel("Início das rotas").inputValue(),"2027-01-04");
+  assert.equal(await screen.getByLabel("Fim das rotas").inputValue(),"2027-01-10");
+  await screen.getByLabel("Fim da conferência").fill("2026-12-29");
+  assert.ok(await generateKm.isDisabled());
+  await screen.getByLabel("Fim da conferência").fill("2026-12-28");
+  await screen.getByRole("button",{name:"Ativar tema escuro",exact:true}).click();
+  await generateKm.click();
+  const kmTable=screen.getByRole("table",{name:"Relatório semanal de KM"});
+  await kmTable.getByText(/113,22/).waitFor();
+  const people=kmTable.locator("tr.km-person");
+  const kmTotal=screen.locator(".km-total strong");
+  assert.equal(await people.count(),2);
+  assert.match(await kmTotal.innerText(),/264,18/);
+  await selectBaseFilter(screen,"Setor",["Campo"],".km-filters");
+  await selectBaseFilter(screen,"Cidade",["Natal"],".km-filters");
+  await kmFilters.getByLabel("Nome",{exact:true}).fill("exemplo");
+  await kmFilters.getByLabel("CPF",{exact:true}).fill("982.247");
+  assert.equal(await people.count(),1);
+  assert.match(await kmTotal.innerText(),/113,22/);
+  await kmFilters.getByLabel("Placa",{exact:true}).fill("def5678");
+  assert.equal(await people.count(),0);
+  assert.equal(await screen.getByRole("button",{name:/Exportar pagamento/}).isDisabled(),true);
+  await kmFilters.getByLabel("Placa",{exact:true}).fill("abc-1d");
+  const predictedLiters=kmTable.locator('td[data-label="Litros previstos"]');
+  const paidLiters=kmTable.locator('td[data-label="Litros a receber"]');
+  assert.equal(await predictedLiters.innerText(),"30");
+  assert.equal(await kmTable.locator('td[data-label="Atestados"]').innerText(),"1");
+  assert.equal(await kmTable.locator('td[data-label="Semana fixa"]').innerText(),"5");
+  assert.equal(await kmTable.locator('td[data-label="Rotas previstas"]').innerText(),"4");
+  assert.equal(await kmTable.locator('td[data-label="Rotas a pagar"]').innerText(),"3");
+  assert.equal(await paidLiters.innerText(),"18 L");
+  assert.deepEqual(await kmCardColors(),[darkSurface,darkSurface]);
+  assert.deepEqual(km.calls,["ponto","ferias"]);
+  km.days.push({employee_id:kmId,day:"2026-12-28",conflict:false});
+  km.days.push({employee_id:kmId,day:"2026-12-24",conflict:false});
+  await screen.getByRole("button",{name:"Atualizar Frota",exact:true}).click();
+  await kmTable.getByText(/75,48/).waitFor();
+  assert.match(await kmTotal.innerText(),/75,48/);
+  assert.equal(await kmTable.locator('td[data-label="Dias descontados"]').innerText(),"2");
+  assert.equal(await predictedLiters.innerText(),"30");
+  assert.equal(await paidLiters.innerText(),"12 L");
+  const detailsDownload=screen.waitForEvent("download");
+  await screen.getByRole("button",{name:/Excel detalhado/}).click();
+  const details=await detailsDownload;
+  const kmDetails=XLSX.read(await readFile(await details.path()),{type:"buffer"}).Sheets["KM semanal"];
+  assert.equal(kmDetails.C4.v,30);
+  assert.deepEqual([kmDetails.H4.v,kmDetails.I4.v,kmDetails.J4.v],[5,4,2]);
+  assert.equal(kmDetails.M4.v,12);
+  assert.equal(kmDetails.L4.v,75.48);
+  assert.equal(kmDetails.A5,undefined);
+  const kmDownload=screen.waitForEvent("download");
+  await screen.getByRole("button",{name:/Exportar pagamento/}).click();
+  const file=await kmDownload;
+  assert.equal(file.suggestedFilename(),"KM_Pagamento_2027-01-04_2027-01-10.xls");
+  const kmPayment=XLSX.read(await readFile(await file.path()),{type:"buffer"}).Sheets.Planilha1;
+  assert.equal(kmPayment.B2.v,"ABC1D23");
+  assert.equal(kmPayment.C2.v,75.48);
+  assert.equal(kmPayment.A2,undefined);
+  assert.equal(kmPayment.B3,undefined);
+  await kmTable.getByRole("button",{name:/Conferir dias/}).click();
+  assert.match(await kmTable.locator(".km-formula").innerText(),/30 L ÷ 5 dias × 2 rotas = 12 L.*75,48/);
+  assert.equal(await kmTable.locator("time").count(),13);
+  await kmFilters.getByRole("button",{name:"Limpar filtros"}).click();
+  assert.equal(await people.count(),2);
+  assert.match(await kmTotal.innerText(),/226,44/);
+  assert.deepEqual(km.calls,["ponto","ferias"]);
+  await screen.getByLabel("Início da conferência").fill("2026-12-25");
+  assert.equal(await kmTable.count(),0);
+  km.start="2026-12-25";
+  km.end="2027-01-07";
+  km.days=km.days.filter(day=>day.day>=km.start);
+  await screen.getByLabel("Fim das rotas").fill(km.end);
+  await generateKm.click();
+  await kmTable.getByText(/113,22/).waitFor();
+  await kmFilters.getByLabel("Nome",{exact:true}).fill("exemplo");
+  assert.equal(await paidLiters.innerText(),"18 L");
+  await screen.setViewportSize({width:390,height:844});
+  assert.ok(await screen.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+  await weekly.context.close();
   await modules.getByRole("button", { name: /Plano de Saúde/ }).click();
   await page.locator(".benefit-inner-tabs").getByRole("button", { name: "Conferência mensal", exact: true }).click();
   await page.getByRole("heading", { name: "Resultado · Plano de Saúde", exact: true }).waitFor();
@@ -511,7 +726,15 @@ try {
       employee_name:"Pessoa de Teste",company:"VNA",city:"NATAL",base_value:1000,employment_status:"ATIVO",
       admission_date:null,termination_date:null,absence_days:0,medical_days:0,vacation_days:0,maintenance_vehicle_days:5,
       employment_days:30,payable_days:25,amount_due:833.35,calculation_note:"",synced_at:"2026-10-15T12:30:00Z",
-      maintenance_is_manual:true,fleet_maintenance_days:2,fleet_synced_at:"2026-10-15T12:30:00Z"},
+      maintenance_is_manual:true,fleet_maintenance_days:2,fleet_run_id:"fleet-latest",fleet_synced_at:"2026-10-16T12:30:00Z"},
+    history:[
+      {id:"sync",event_kind:"FROTA",previous_days:1,new_days:2,previous_source:"FROTA",manual_preserved:true,
+        fleet_run_id:"fleet-2",source_as_of:"2026-10-15",recorded_by_name:"RH Sincronização",recorded_at:"2026-10-15T12:00:00Z"},
+      {id:"edit",event_kind:"MANUAL",previous_days:1,new_days:5,previous_source:"FROTA",
+        recorded_by_name:"RH Ajuste",recorded_at:"2026-10-14T12:00:00Z"},
+      {id:"legacy",event_kind:"INICIAL_FROTA",previous_days:null,new_days:1,previous_source:null,
+        fleet_run_id:"fleet-1",source_as_of:"2026-10-13",recorded_by_name:"RH Inicial",recorded_at:"2026-10-13T12:30:00Z"},
+    ],
     closings:[],writes:[],links:[],
     schedule:{schedule_month:"2026-10-01",revision:1,synced_at:"2026-10-15T12:30:00Z",schedules:[{
       city:"natal",sector:"vt",dates:["2026-10-01"],people:[{
@@ -531,6 +754,32 @@ try {
   const monthlyTable=closing.getByRole("table",{name:"Apuração mensal do Agregamento"});
   await monthlyTable.getByText("Pessoa de Teste",{exact:true}).waitFor();
   assert.equal(await monthlyTable.getByText("Manual",{exact:true}).count(),1);
+  const maintenance=closing.getByRole("dialog",{name:"Histórico de manutenção"});
+  await monthlyTable.getByRole("button",{name:/Histórico de manutenção/}).click();
+  await maintenance.getByText("Ajuste manual por RH Ajuste",{exact:true}).waitFor();
+  assert.equal(await maintenance.locator("dd").allTextContents().then(values=>values.join(" · ")),"5 dias · Ajuste manual");
+  const events=await maintenance.getByRole("listitem").allTextContents();
+  assert.equal(events.length,4);
+  assert.match(events[0],/Sincronizado no RH por RH Atual/);
+  assert.match(events[1],/1 → 2 dias.*ajuste manual foi mantido/);
+  assert.match(events[2],/1 → 5 dias/);
+  assert.match(events[3],/1 diaSincronizado no RH por RH Inicial/);
+  assert.doesNotMatch(events[3],/→/);
+  await maintenance.getByRole("button",{name:"Fechar"}).click();
+  const automatic=await createFixture({width:390,height:844},true,"normal",{operations:{
+    ...operations,history:operations.history.slice(-1),
+    row:{...operations.row,maintenance_is_manual:false,maintenance_vehicle_days:1,fleet_maintenance_days:1,
+      fleet_run_id:"fleet-1",fleet_synced_at:"2026-10-13T12:30:00Z"},
+  }});
+  await automatic.page.goto(baseUrl+"/");
+  await automatic.page.getByRole("button",{name:"Revisar Agregamento",exact:true}).click();
+  await automatic.page.getByRole("button",{name:/Histórico de manutenção/}).click();
+  const fleetOnly=automatic.page.getByRole("dialog",{name:"Histórico de manutenção"});
+  await fleetOnly.getByText("Sincronizado no RH por RH Inicial",{exact:true}).waitFor();
+  assert.deepEqual(await fleetOnly.locator("dd").allTextContents(),["1 dia","Frota"]);
+  assert.equal(await fleetOnly.getByRole("listitem").count(),1);
+  assert.equal(await fleetOnly.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
+  await automatic.context.close();
   const sidebarToggle=closing.getByRole("button",{name:"Recolher ou expandir menu lateral",exact:true});
   const monthlyToolbar=closing.locator(".aggregation-toolbar-monthly");
   for(const width of [1440,1280]){
@@ -592,7 +841,8 @@ try {
   await closing.getByRole("button",{name:"Vínculos com o RH",exact:true}).click();
   const links=closing.getByRole("dialog",{name:"Vínculos com o cadastro do RH",exact:true});
   await links.getByRole("button",{name:"Vincular",exact:true}).click();
-  await links.getByLabel("Funcionário do RH",{exact:true}).selectOption(employeeId);
+  await links.getByLabel("Funcionário do RH",{exact:true}).fill("Pessoa de Teste");
+  await links.getByRole("radio",{name:/Pessoa de Teste/}).check();
   await links.getByRole("button",{name:"Confirmar vínculo",exact:true}).click();
   await links.getByRole("cell",{name:"Pessoa de Teste",exact:true}).waitFor();
   assert.deepEqual(operations.links,[{schedule_login:"Z123",employee_id:employeeId}]);
